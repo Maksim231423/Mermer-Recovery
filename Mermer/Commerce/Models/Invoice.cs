@@ -179,16 +179,38 @@ public class Invoice : StockTransaction<InvoiceLine>
     }
   }
 
-  public Decimal ActionDiscountsTotal
-  {
-    get
+    public Decimal ActionDiscountsTotal
     {
-      WatchedObservableCollection<InvoiceDiscount> discounts = this.Discounts;
-      return discounts == null ? 0M : discounts.Sum<InvoiceDiscount>((Func<InvoiceDiscount, Decimal>) (x => x.ActionAmount));
-    }
-  }
+        get
+        {
+            if (this.Discounts == null || this.Discounts.Count == 0)
+                return 0M;
 
-  public Decimal ActionPaymentsTotal
+            var conv = this.CurrencyConverter(this.DisplayCurrencyId);
+            decimal multiplier = (conv != null && conv.Multiplier != 0m) ? conv.Multiplier : 1m;
+            decimal divider = (conv != null && conv.Divider != 0m) ? conv.Divider : 1m;
+
+            decimal total = 0M;
+            foreach (var discount in this.Discounts)
+            {
+                if (discount.Amount == 0M)
+                    continue;
+
+                if (discount.Type == InvoiceDiscountType.Percentage)
+                {
+                    total += this.ActionTotal * discount.Amount / 100M;
+                }
+                else if (discount.Type == InvoiceDiscountType.Flat)
+                {
+                    // Введенную в валюте документа (TMT) сумму переводим в базовую валюту (USD)
+                    total += discount.Amount * multiplier / divider;
+                }
+            }
+            return total;
+        }
+    }
+
+    public Decimal ActionPaymentsTotal
   {
     get
     {
@@ -242,23 +264,98 @@ public class Invoice : StockTransaction<InvoiceLine>
     }
   }
 
-  public Decimal DisplayDiscountsTotal => this.GetDisplayAmount(this.ActionDiscountsTotal);
+    public Decimal DisplayDiscountsTotal
+    {
+        get
+        {
+            if (this.Discounts == null || this.Discounts.Count == 0)
+                return 0M;
 
-  public string DisplayDiscountsTotalString
+            decimal total = 0M;
+            foreach (var discount in this.Discounts)
+            {
+                if (discount.Amount == 0M)
+                    continue;
+
+                if (discount.Type == InvoiceDiscountType.Percentage)
+                {
+                    total += this.DisplayTotal * discount.Amount / 100M;
+                }
+                else if (discount.Type == InvoiceDiscountType.Flat)
+                {
+                    // Для валюты документа берем напрямую введенное значение
+                    total += discount.Amount;
+                }
+            }
+            return total;
+        }
+    }
+
+    public string DisplayDiscountsTotalString
   {
     get => this.GetDisplayAmountString(this.DisplayDiscountsTotal);
   }
 
-  public Decimal DisplayPaymentsTotal => this.GetDisplayAmount(this.ActionPaymentsTotal);
+    public Decimal DisplayPaymentsTotal
+    {
+        get
+        {
+            if (this.Payments == null || this.Payments.Count == 0)
+                return 0M;
 
-  public string DisplayPaymentsTotalString
+            decimal total = 0M;
+            foreach (var p in this.Payments)
+            {
+                if (p.Amount == 0M)
+                    continue;
+
+                // Если валюта платежа совпадает с валютой документа — берем сумму напрямую
+                if (string.Equals(p.CurrencyId, this.DisplayCurrencyId, StringComparison.OrdinalIgnoreCase))
+                {
+                    total += p.Amount;
+                }
+                else
+                {
+                    // Если валюта отличается (например, платили USD в чеке TMT) — пересчитываем по курсу
+                    total += this.GetDisplayAmount(p.ActionAmount);
+                }
+            }
+            return total;
+        }
+    }
+
+    public string DisplayPaymentsTotalString
   {
     get => this.GetDisplayAmountString(this.DisplayPaymentsTotal);
   }
 
-  public Decimal DisplayChangesTotal => this.GetDisplayAmount(this.ActionChangesTotal);
+    public Decimal DisplayChangesTotal
+    {
+        get
+        {
+            if (this.Changes == null || this.Changes.Count == 0)
+                return 0M;
 
-  public string DisplayChangesTotalString => this.GetDisplayAmountString(this.DisplayChangesTotal);
+            decimal total = 0M;
+            foreach (var c in this.Changes)
+            {
+                if (c.Amount == 0M)
+                    continue;
+
+                if (string.Equals(c.CurrencyId, this.DisplayCurrencyId, StringComparison.OrdinalIgnoreCase))
+                {
+                    total += c.Amount;
+                }
+                else
+                {
+                    total += this.GetDisplayAmount(c.ActionAmount);
+                }
+            }
+            return total;
+        }
+    }
+
+    public string DisplayChangesTotalString => this.GetDisplayAmountString(this.DisplayChangesTotal);
 
   public Decimal DisplayGrandTotal => this.GetDisplayAmount(this.ActionGrandTotal);
 
@@ -452,6 +549,7 @@ public class Invoice : StockTransaction<InvoiceLine>
   public override void UpdateDisplayCurrencyId(bool raiseChangeEvent = false)
   {
     base.UpdateDisplayCurrencyId(raiseChangeEvent);
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.ActionDiscountsTotal)); // <-- ДОБАВИТЬ ЭТУ СТРОКУ
     this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayDiscountsTotal));
     this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayGrandTotal));
     this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayPaymentsTotal));

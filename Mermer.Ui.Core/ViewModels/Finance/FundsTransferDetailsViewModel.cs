@@ -24,6 +24,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Finance;
@@ -40,17 +41,35 @@ public class FundsTransferDetailsViewModel(
   IUserInteractionService userInteractionService) : 
   FundsTransactionDetailsViewModel<FundsTransfer, FundsTransferLine>(repository, authorizer, configurator, loginService, currencies, depositories, navigationService, codegentor, userInteractionService)
 {
+
     protected override async Task PostLoad()
     {
-        var usedDepositoryIds = new[]
-        {
-        Details.DepositoryId,
-        Details.DestinationDepositoryId
-    }.Distinct();
-
         await base.PostLoad();
 
-        Depositories.Filter = x => !x.IsDisabled || usedDepositoryIds.Contains(x.Id);
+        // 1. Фильтрация выпадающего списка касс: оставляем только доступные для операций
+        // (для существующего документа сохраняем видимость уже выбранных касс при наличии CanRead)
+        Depositories.Filter = d => !d.IsDisabled && (AccountSecurityHelper.CanOperate(this.LoginService, d.Id) ||
+            (!string.IsNullOrEmpty(ItemId) &&
+             (d.Id == Details?.DepositoryId || d.Id == Details?.DestinationDepositoryId) &&
+             AccountSecurityHelper.CanRead(this.LoginService, d.Id)));
+
+        // 2. Для нового документа: если подставилась недоступная касса, сбрасываем её
+        if (string.IsNullOrEmpty(ItemId))
+        {
+            var allowedDepositories = Depositories?.List?.Where(Depositories.Filter).ToList();
+
+            if (!AccountSecurityHelper.CanOperate(this.LoginService, Details.DepositoryId))
+            {
+                Details.DepositoryId = allowedDepositories?.FirstOrDefault()?.Id;
+            }
+
+            if (!AccountSecurityHelper.CanOperate(this.LoginService, Details.DestinationDepositoryId))
+            {
+                Details.DestinationDepositoryId = null;
+            }
+        }
+
+        Depositories?.RaisePropertyChanged("List");
     }
 
     public ICommand SelectDestinationDepositoryCommand
@@ -85,38 +104,45 @@ public class FundsTransferDetailsViewModel(
                 throw new Exception(this["Field '{0}' is required", this["Destination Depository"]]);
             }
 
-            // 3. Логическая защита: касса-отправитель и касса-получатель не могут быть одинаковыми
+            // 3. Защита: проверка прав на совершение операций для обеих касс
+            if (!AccountSecurityHelper.CanOperate(this.LoginService, Details.DepositoryId))
+            {
+                throw new Exception("You do not have permission to operate with the selected source depository.");
+            }
+
+            if (!AccountSecurityHelper.CanOperate(this.LoginService, Details.DestinationDepositoryId))
+            {
+                throw new Exception("You do not have permission to operate with the selected destination depository.");
+            }
+
+            // 4. Логическая защита: касса-отправитель и касса-получатель не могут быть одинаковыми
             if (Details.DepositoryId == Details.DestinationDepositoryId)
             {
                 throw new Exception(this["Source and destination depositories cannot be the same"]);
             }
 
-            // 4. Документ не может быть пустым
+            // 5. Документ не может быть пустым
             if (Details.Lines == null || !Details.Lines.Any())
             {
                 throw new Exception(this["Document cannot be empty"]);
             }
 
-            // 5. Проверка каждой строки в таблице
+            // 6. Проверка каждой строки в таблице
             foreach (var line in Details.Lines)
             {
-                // Сумма должна быть больше нуля
                 if (line.Amount <= 0)
                     throw new Exception(this["Amount must be greater than zero"]);
 
-                // Валюта обязательна
                 if (string.IsNullOrEmpty(line.CurrencyId))
                     throw new Exception(this["Field '{0}' is required", this["Currency"]]);
             }
         }
         catch (Exception ex)
         {
-            // Выводим сообщение и блокируем сохранение
             UserInteractionService.ShowExceptionMessage(ex);
             return false;
         }
 
-        // Если всё заполнено правильно — вызываем стандартное сохранение
         return await base.OnSaveAsync();
     }
 

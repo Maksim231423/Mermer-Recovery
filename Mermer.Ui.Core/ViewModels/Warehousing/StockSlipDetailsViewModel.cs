@@ -25,6 +25,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Warehousing;
@@ -87,6 +88,32 @@ public class StockSlipDetailsViewModel :
     protected override async Task PostLoad()
     {
         await base.PostLoad();
+
+        // ФИЛЬТРАЦИЯ СКЛАДОВ ПО ПРАВАМ ПОЛЬЗОВАТЕЛЯ
+        if (Warehouses != null)
+        {
+            Warehouses.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(LoginService, w.Id);
+            Warehouses.RaisePropertyChanged("List");
+        }
+
+        if (string.IsNullOrEmpty(ItemId))
+        {
+            Details.SlipType = _newSlipType;
+
+            // Если открыт новый документ и склад не выбран/недоступен, подставляем первый разрешенный
+            if (string.IsNullOrEmpty(Details.WarehouseId) || !AccountSecurityHelper.CanOperate(LoginService, Details.WarehouseId))
+            {
+                var firstAllowed = Warehouses?.List?.Where(Warehouses.Filter).FirstOrDefault();
+                Details.WarehouseId = firstAllowed?.Id;
+            }
+
+            if (Currencies?.List != null && string.IsNullOrEmpty(Details.DisplayCurrencyId))
+            {
+                var active = Currencies.List.Where(c => !c.IsDisabled).ToList();
+                Details.DisplayCurrencyId = active.FirstOrDefault(c => c.IsDefault)?.Id ?? active.FirstOrDefault()?.Id;
+            }
+        }
+
 
         if (string.IsNullOrEmpty(ItemId))
         {
@@ -154,6 +181,12 @@ public class StockSlipDetailsViewModel :
             if (string.IsNullOrEmpty(Details.WarehouseId))
             {
                 throw new Exception(this["Field '{0}' is required", this["Warehouse"]]);
+            }
+
+            // Защита: проверка прав на проведение складских операций
+            if (!AccountSecurityHelper.CanOperate(LoginService, Details.WarehouseId))
+            {
+                throw new Exception("You do not have permission to operate with the selected warehouse.");
             }
 
             if (Details.Lines == null || !Details.Lines.Any())

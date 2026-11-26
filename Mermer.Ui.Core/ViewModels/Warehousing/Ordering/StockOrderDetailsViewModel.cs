@@ -33,6 +33,8 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using Mermer.CRM.Models;
+using Mermer.Authorization.Enums;
+using Mermer.Transactions.Models.Authorizers;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Warehousing.Ordering;
@@ -51,6 +53,20 @@ public class StockOrderDetailsViewModel :
   private IEnumerable<CopyCreateLine> _stockLineCopies;
   private Decimal _addQuantity = 1M;
   private StockOrderLine _selectedLine;
+    private bool _canChangeDate;
+
+    public bool CanChangeDate
+    {
+        get => this.HasSaveAccess && this._canChangeDate;
+        set => this.SetProperty(ref this._canChangeDate, value, nameof(CanChangeDate));
+    }
+
+    protected override MvxInpcInterceptionResult InterceptRaisePropertyChanged(PropertyChangedEventArgs changedArgs)
+    {
+        if (changedArgs.PropertyName == "HasSaveAccess")
+            this.RaisePropertyChanged(() => this.CanChangeDate);
+        return base.InterceptRaisePropertyChanged(changedArgs);
+    }
 
     public Reference<Partner> Partners { get; set; } // СВОЙСТВО ДЛЯ XAML
     public StockOrderDetailsViewModel(
@@ -116,20 +132,69 @@ public class StockOrderDetailsViewModel :
 
   public void Prepare(IEnumerable<CopyCreateLine> parameter) => this._stockLineCopies = parameter;
 
-  protected override Task PreLoad()
-  {
-    this.StocksCache = new ObservableCollection<Stock>();
-    return Task.WhenAll(base.PreLoad(), this.LoadFacetsAsync(), this.Warehouses.Initialize(), this.Partners.Initialize(), this.StockSearcher.Initialize());
-  }
+    protected override async Task PreLoad()
+    {
+        if (this.LoginService?.Session != null && this.LoginService.Session.IsAdmin)
+        {
+            this.CanChangeDate = true;
+        }
+        else if (this.Authorizer is ITransactionAuthorizer<StockOrder> txAuth)
+        {
+            this.CanChangeDate = txAuth.CanChangeDate();
+        }
+        else
+        {
+            this.CanChangeDate = false;
+        }
+
+        this.StocksCache = new ObservableCollection<Stock>();
+
+        await Task.WhenAll(
+            base.PreLoad(),
+            this.LoadFacetsAsync(),
+            this.Warehouses.Initialize(),
+            this.Partners.Initialize(),
+            this.StockSearcher.Initialize()
+        );
+    }
 
     protected override async Task PostLoad()
     {
         await base.PostLoad();
 
-        if (string.IsNullOrEmpty(ItemId))
+        // 1. Корректная фильтрация складов через AccountSecurityHelper
+        Warehouses.Filter = w =>
         {
-            AppSettings configAsync = await _configurator.GetConfigAsync<AppSettings>();
-            Details.WarehouseId = configAsync.DefaultWarehouseId;
+            if (w == null || w.IsDisabled) return false;
+
+            if (LoginService?.Session == null || LoginService.Session.IsAdmin)
+                return true;
+
+            // Если это редактирование существующего документа — даем увидеть сохраненный склад
+            if (!string.IsNullOrEmpty(ItemId) && string.Equals(w.Id, Details?.WarehouseId, StringComparison.OrdinalIgnoreCase))
+                return AccountSecurityHelper.CanRead(LoginService, w.Id);
+
+            return AccountSecurityHelper.CanOperate(LoginService, w.Id) || AccountSecurityHelper.CanRead(LoginService, w.Id);
+        };
+
+        // 2. Подстановка склада по умолчанию для нового документа
+        if (string.IsNullOrEmpty(ItemId) || string.IsNullOrEmpty(Details.WarehouseId))
+        {
+            string defWhId = null;
+            if (_configurator != null)
+            {
+                try
+                {
+                    var appSettings = await _configurator.GetConfigAsync<AppSettings>();
+                    defWhId = appSettings?.DefaultWarehouseId;
+                }
+                catch { }
+            }
+
+            if (!string.IsNullOrEmpty(defWhId) && Warehouses?.List != null && Warehouses.List.Any(w => string.Equals(w.Id, defWhId, StringComparison.OrdinalIgnoreCase)))
+            {
+                Details.WarehouseId = defWhId;
+            }
         }
 
         if (Details.Lines == null)
@@ -162,9 +227,13 @@ public class StockOrderDetailsViewModel :
 
         await LoadStocksCache();
 
-        
-        Warehouses.Filter = w => !w.IsDisabled || w.Id == Details.WarehouseId;
-        Partners.Filter = p => !p.IsDisabled || p.Id == Details.PartnerId; // <--- ДОБАВЛЕНО
+        Partners.Filter = p => !p.IsDisabled || p.Id == Details.PartnerId;
+
+        // 3. Уведомляем интерфейс об обновлении списков и выбранного склада
+        Warehouses?.RaisePropertyChanged("List");
+        Partners?.RaisePropertyChanged("List");
+        RaisePropertyChanged(() => Details);
+        this.RaisePropertyChanged(() => this.CanChangeDate);
     }
 
     private void Details_PropertyChanged(object sender, PropertyChangedEventArgs e)
@@ -252,6 +321,11 @@ public class StockOrderDetailsViewModel :
             if (string.IsNullOrEmpty(Details.WarehouseId))
             {
                 throw new Exception(this["Field '{0}' is required", this["Warehouse"]]);
+            }
+
+            if (!AccountSecurityHelper.CanOperate(LoginService, Details.WarehouseId))
+            {
+                throw new Exception("You do not have permission to operate with the selected warehouse.");
             }
 
             if (string.IsNullOrEmpty(Details.PartnerId))

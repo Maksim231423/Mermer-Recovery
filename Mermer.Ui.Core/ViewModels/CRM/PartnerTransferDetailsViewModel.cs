@@ -29,6 +29,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.CRM;
@@ -118,8 +119,12 @@ public class PartnerTransferDetailsViewModel : TransactionDetailsViewModel<Partn
         if (Details.CurrencyConvertions == null)
             Details.CurrencyConvertions = new ObservableCollection<CurrencyConvertion>();
 
-        IEnumerable<string> usedOfficeIds = Details.Lines.Select(x => x.OfficeId).Distinct();
-        Offices.Filter = x => !x.IsDisabled || usedOfficeIds.Contains(x.Id);
+        // В строках таблицы выпадающий список Office показывает только офисы с правом Operate
+        // Для существующих строк допускается отображение офиса с правом Read
+        var usedOfficeIds = Details.Lines.Select(x => x.OfficeId).Distinct().ToHashSet();
+        Offices.Filter = x => !x.IsDisabled && (AccountSecurityHelper.CanOperate(LoginService, x.Id) ||
+                              (!string.IsNullOrEmpty(ItemId) && usedOfficeIds.Contains(x.Id) && AccountSecurityHelper.CanRead(LoginService, x.Id)));
+        Offices?.RaisePropertyChanged("List");
 
         IEnumerable<string> usedPartnerIds = Details.Lines.Select(x => x.PartnerId).Distinct();
         Partners.Filter = x => !x.IsDisabled || usedPartnerIds.Contains(x.Id);
@@ -215,6 +220,12 @@ public class PartnerTransferDetailsViewModel : TransactionDetailsViewModel<Partn
                 // Обязательно должен быть указан Офис
                 if (string.IsNullOrEmpty(line.OfficeId))
                     throw new Exception(this["Field '{0}' is required", this["Office"]]);
+
+                // Валидация прав на офис в строке
+                if (!AccountSecurityHelper.CanOperate(LoginService, line.OfficeId))
+                {
+                    throw new Exception("Access Denied: You do not have permission to operate with the office selected in one of the lines.");
+                }
 
                 // Должна быть хоть какая-то сумма (либо Дебет, либо Кредит)
                 if (line.DebitAmount == 0 && line.CreditAmount == 0)

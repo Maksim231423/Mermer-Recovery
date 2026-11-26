@@ -35,6 +35,8 @@ using System.Linq.Expressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
+using Mermer.Transactions.Models.Authorizers;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Warehousing.Revisioning;
@@ -92,7 +94,22 @@ public class StockRevisionDetailsViewModel : TransactionDetailsViewModel<StockRe
     this._autoReloadCancellation = new CancellationTokenSource();
   }
 
-  public StockSearcher StockSearcher { get; }
+    private bool _canChangeDate;
+
+    public bool CanChangeDate
+    {
+        get => this.HasSaveAccess && this._canChangeDate;
+        set => this.SetProperty(ref this._canChangeDate, value, nameof(CanChangeDate));
+    }
+
+    protected override MvxInpcInterceptionResult InterceptRaisePropertyChanged(PropertyChangedEventArgs changedArgs)
+    {
+        if (changedArgs.PropertyName == "HasSaveAccess")
+            this.RaisePropertyChanged(() => this.CanChangeDate);
+        return base.InterceptRaisePropertyChanged(changedArgs);
+    }
+
+    public StockSearcher StockSearcher { get; }
 
   public Reference<Currency> Currencies { get; }
 
@@ -191,6 +208,19 @@ public class StockRevisionDetailsViewModel : TransactionDetailsViewModel<StockRe
 
     protected override async Task PreLoad()
     {
+        if (this.LoginService?.Session != null && this.LoginService.Session.IsAdmin)
+        {
+            this.CanChangeDate = true;
+        }
+        else if (this.Authorizer is ITransactionAuthorizer<StockRevision> txAuth)
+        {
+            this.CanChangeDate = txAuth.CanChangeDate();
+        }
+        else
+        {
+            this.CanChangeDate = false;
+        }
+
         await Task.WhenAll(
             base.PreLoad(),
             this.LoadFacetsAsync(),
@@ -202,7 +232,6 @@ public class StockRevisionDetailsViewModel : TransactionDetailsViewModel<StockRe
         if (this._initialized)
             return;
 
-        // ИСПРАВЛЕНИЕ: безопасное получение валюты по умолчанию (или первой попавшейся)
         var defaultCurrency = this.Currencies.List.FirstOrDefault(x => x.IsDefault)
                               ?? this.Currencies.List.FirstOrDefault();
 
@@ -310,14 +339,19 @@ public class StockRevisionDetailsViewModel : TransactionDetailsViewModel<StockRe
     {
         await base.PostLoad();
 
-
-        Warehouses.Filter = w => !w.IsDisabled || w.Id == Details.WarehouseId;
+        if (Warehouses != null)
+        {
+            Warehouses.Filter = w => !w.IsDisabled && (AccountSecurityHelper.CanOperate(LoginService, w.Id) ||
+                (w.Id == Details?.WarehouseId && AccountSecurityHelper.CanRead(LoginService, w.Id)));
+            Warehouses.RaisePropertyChanged("List");
+        }
 
         if (_isLoaded)
             return;
 
         AutoReloadLines(_autoReloadCancellation.Token);
         _isLoaded = true;
+        this.RaisePropertyChanged(() => this.CanChangeDate);
     }
 
     private string GetDisplayCurrencyId() => this.DisplayCurrencyId;

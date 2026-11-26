@@ -24,6 +24,7 @@ using System.ComponentModel;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
 
 namespace Mermer.Ui.Core.ViewModels.Commerce;
 
@@ -318,6 +319,12 @@ public class BillDetailsViewModel :
                 throw new Exception(this["Field '{0}' is required", this["Depository"]]);
             }
 
+            // Защита: проверка прав на выбранную кассу (нужен доступ Operate)
+            if (!AccountSecurityHelper.CanOperate(LoginService, Details.DepositoryId))
+            {
+                throw new Exception("You do not have permission to use the selected depository.");
+            }
+
             // 3. Проверка наличия строк
             if (Details.Lines == null || !Details.Lines.Any())
             {
@@ -398,9 +405,21 @@ public class BillDetailsViewModel :
 
     private void UpdateFacilityFilters()
     {
+        // 1. Фильтруем офисы: доступны те, где есть право на чтение или операции
+        Offices.Filter = o => !o.IsDisabled &&
+            (AccountSecurityHelper.CanRead(LoginService, o.Id) || (!string.IsNullOrEmpty(ItemId) && o.Id == Details?.OfficeId));
+
+        // 2. Фильтруем кассы: показываем только разрешенные кассы в рамках выбранного офиса
         Depositories.Filter = x =>
         {
             if (x.IsDisabled && !string.Equals(x.Id, Details?.DepositoryId, StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            // Проверка прав на кассу (для существующего документа достаточно CanRead, для нового нужен CanOperate)
+            bool hasAccess = AccountSecurityHelper.CanOperate(LoginService, x.Id) ||
+                             (!string.IsNullOrEmpty(ItemId) && string.Equals(x.Id, Details?.DepositoryId, StringComparison.OrdinalIgnoreCase) && AccountSecurityHelper.CanRead(LoginService, x.Id));
+
+            if (!hasAccess)
                 return false;
 
             if (string.IsNullOrWhiteSpace(Details?.OfficeId))
@@ -412,7 +431,18 @@ public class BillDetailsViewModel :
             return string.Equals(x.OfficeId, Details.OfficeId, StringComparison.OrdinalIgnoreCase);
         };
 
+        // 3. Для нового документа автоматически выбираем первую доступную кассу
+        if (string.IsNullOrEmpty(ItemId))
+        {
+            var allowedDepositories = Depositories?.List?.Where(Depositories.Filter).ToList();
+            if (string.IsNullOrEmpty(Details.DepositoryId) || !allowedDepositories.Any(d => d.Id == Details.DepositoryId))
+            {
+                Details.DepositoryId = allowedDepositories?.FirstOrDefault()?.Id;
+            }
+        }
+
         Depositories?.RaisePropertyChanged("List");
+        Offices?.RaisePropertyChanged("List");
     }
 
     private async void UpdatePartnerBalance()

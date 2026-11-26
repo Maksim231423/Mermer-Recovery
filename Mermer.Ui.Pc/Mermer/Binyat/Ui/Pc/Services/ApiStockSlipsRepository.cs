@@ -164,6 +164,9 @@ public class ApiStockSlipsRepository : IRepository<StockSlip>, IReadOnlyReposito
         if (entity == null) return;
         if (string.IsNullOrEmpty(entity.Id)) entity.Id = Guid.NewGuid().ToString();
 
+        // Задаем Unspecified, чтобы сериализатор отправил "чистую" строку даты без +02:00 или Z
+        entity.Date = DateTime.SpecifyKind(entity.Date, DateTimeKind.Unspecified);
+
         _cardCache[entity.Id] = entity;
 
         try

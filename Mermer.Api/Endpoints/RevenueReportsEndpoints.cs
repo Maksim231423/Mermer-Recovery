@@ -26,7 +26,7 @@ public static class RevenueReportsEndpoints
             string? tillStr = req.Query["dateTill"].FirstOrDefault();
 
             DateTime dateFrom = ParseSafeDate(fromStr, isTill: false);
-            DateTime dateTill = ParseSafeDate(tillStr, isTill: true);
+            DateTime dateTill = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             if (dateFrom > dateTill)
             {
@@ -216,18 +216,60 @@ public static class RevenueReportsEndpoints
         return app;
     }
 
-    private static DateTime ParseSafeDate(string? raw, bool isTill)
+    private static DateTime ParseSafeDate(string? raw, bool isTill, string? fromRaw = null)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return isTill ? DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc)
                           : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
         raw = raw.Replace(" ", "+").Trim();
-        if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        DateTime dt;
+        bool parsed = false;
+
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+        {
+            dt = dto.DateTime;
+            parsed = true;
+        }
+        else if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtParsed))
+        {
+            dt = dtParsed;
+            parsed = true;
+        }
+        else
+        {
+            dt = default;
+        }
+
+        if (parsed)
         {
             if (isTill && dt.TimeOfDay == TimeSpan.Zero)
             {
-                dt = dt.Date.AddDays(1).AddTicks(-1);
+                DateTime fDt = default;
+                bool fromParsed = false;
+                if (!string.IsNullOrWhiteSpace(fromRaw))
+                {
+                    var fClean = fromRaw.Replace(" ", "+").Trim();
+                    if (DateTimeOffset.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDto))
+                    {
+                        fDt = fDto.DateTime;
+                        fromParsed = true;
+                    }
+                    else if (DateTime.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDtParsed))
+                    {
+                        fDt = fDtParsed;
+                        fromParsed = true;
+                    }
+                }
+
+                if (fromParsed && dt.Date > fDt.Date)
+                {
+                    dt = dt.AddTicks(-1);
+                }
+                else
+                {
+                    dt = dt.Date.AddDays(1).AddTicks(-1);
+                }
             }
             return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
         }

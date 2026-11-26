@@ -15,6 +15,8 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Services;
+using MvvmCross.Platform;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.StockManagement;
@@ -29,6 +31,7 @@ public class StockBalancesListViewModel :
     private string _stockId;
     private string _selectedStockMessage;
     private bool _initialized;
+    private readonly ILoginService _loginService;
 
     public StockBalancesListViewModel(
         IMvxMessenger messenger,
@@ -45,11 +48,57 @@ public class StockBalancesListViewModel :
         this.Warehouses = warehouses;
         this.StockSearcher = stockSearcher;
         this.StockSearcher.ResultSelected += this.StockSearcher_ResultSelected;
+        try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
     }
 
     public StockSearcher StockSearcher { get; }
 
     public Reference<Warehouse> Warehouses { get; }
+
+    private string _warehouseId;
+
+    public string WarehouseId
+    {
+        get => this._warehouseId;
+        set
+        {
+            if (this._warehouseId == value) return;
+            this._warehouseId = value;
+            this.RaisePropertyChanged(nameof(WarehouseId));
+
+            if (!string.IsNullOrEmpty(value))
+                this._selectedWarehouseIds = new List<object> { value };
+            else
+                this._selectedWarehouseIds = null;
+
+            this.RaisePropertyChanged(nameof(SelectedWarehouseIds));
+            this.RaisePropertyChanged(nameof(WarehouseIds));
+            this.OnWarehouseFilterChanged();
+        }
+    }
+
+    public string SelectedWarehouseId
+    {
+        get => this.WarehouseId;
+        set => this.WarehouseId = value;
+    }
+
+    private object _selectedWarehouse;
+    public object SelectedWarehouse
+    {
+        get => this._selectedWarehouse;
+        set
+        {
+            this._selectedWarehouse = value;
+            this.RaisePropertyChanged(nameof(SelectedWarehouse));
+
+            var id = (value as Mermer.Enterprise.Models.Warehouse)?.Id
+                  ?? (value as Mermer.Data.Models.IModel)?.Id
+                  ?? value?.ToString();
+
+            this.WarehouseId = id;
+        }
+    }
 
     public List<object> SelectedWarehouseIds
     {
@@ -59,31 +108,90 @@ public class StockBalancesListViewModel :
             if (this._selectedWarehouseIds != null && value != null && this._selectedWarehouseIds.SequenceEqual(value))
                 return;
 
-            if (!this.SetProperty(ref this._selectedWarehouseIds, value ?? new List<object>(), nameof(SelectedWarehouseIds)))
-                return;
+            this._selectedWarehouseIds = value;
+            this._warehouseId = value?.FirstOrDefault()?.ToString();
 
-            this.RaisePropertyChanged(() => this.WarehouseIds);
+            this.RaisePropertyChanged(nameof(SelectedWarehouseIds));
+            this.RaisePropertyChanged(nameof(WarehouseId));
+            this.RaisePropertyChanged(nameof(WarehouseIds));
 
-            if (!this.IsBusy)
-            {
-                this.Initialize();
-                this.UpdateFilters();
-            }
+            this.OnWarehouseFilterChanged();
         }
+    }
+
+    private void OnWarehouseFilterChanged()
+    {
+        if (!this._initialized || this.IsBusy) return;
+
+        this.InvokeOnMainThread(async () =>
+        {
+            if (this.SelectedFilter != null)
+                await this.LoadByFilterAsync(this.SelectedFilter, false);
+            else
+                await this.LoadByDateAsync(false);
+
+            if (this.Filters != null)
+                await Task.WhenAll(this.Filters.Select(f => f.Initialize()));
+        });
     }
 
     public string[] WarehouseIds
     {
         get
         {
-            if (this.SelectedWarehouseIds == null || this.SelectedWarehouseIds.Count == 0)
-                return Array.Empty<string>();
+            var list = this.SelectedWarehouseIds;
+            if (list == null || !list.Any())
+            {
+                return this.Warehouses?.List?
+                    .Select(w => w.Id)
+                    .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                    .ToArray() ?? Array.Empty<string>();
+            }
 
-            return this.SelectedWarehouseIds
-                .Select(x => x?.ToString())
-                .Where(x => !string.IsNullOrWhiteSpace(x))
+            var ids = new List<string>();
+
+            foreach (var item in list)
+            {
+                if (item == null) continue;
+
+                if (item is Mermer.Enterprise.Models.Warehouse wh)
+                {
+                    ids.Add(wh.Id);
+                    continue;
+                }
+
+                if (item is Mermer.Data.Models.IModel model)
+                {
+                    ids.Add(model.Id);
+                    continue;
+                }
+
+                string str = item.ToString();
+                if (string.Equals(str, "All", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(str, "Select All", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(str, "SelectAll", StringComparison.OrdinalIgnoreCase))
+                {
+                    return this.Warehouses?.List?
+                        .Select(w => w.Id)
+                        .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                        .ToArray() ?? Array.Empty<string>();
+                }
+
+                var split = str.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (var s in split)
+                {
+                    var cleanId = s.Trim();
+                    if (!string.IsNullOrEmpty(cleanId) && cleanId != "00000000-0000-0000-0000-000000000000")
+                        ids.Add(cleanId);
+                }
+            }
+
+            var result = ids
+                .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
+
+            return result.Length > 0 ? result : new[] { "__NO_ACCESS__" };
         }
     }
 
@@ -95,11 +203,7 @@ public class StockBalancesListViewModel :
             if (!this.SetProperty(ref this._aggregateWarehouses, value, nameof(AggregateWarehouses)))
                 return;
 
-            if (!this.IsBusy)
-            {
-                this.Initialize();
-                this.UpdateFilters();
-            }
+            this.OnWarehouseFilterChanged();
         }
     }
 
@@ -108,12 +212,11 @@ public class StockBalancesListViewModel :
         get => this._stockId;
         set
         {
-            if (!this.SetProperty(ref this._stockId, value, nameof(StockId)) || this.IsBusy)
+            if (!this.SetProperty(ref this._stockId, value, nameof(StockId)))
                 return;
 
             this.RaisePropertyChanged(() => this.StockIdSelected);
-            this.Initialize();
-            this.UpdateFilters();
+            this.OnWarehouseFilterChanged();
         }
     }
 
@@ -137,43 +240,30 @@ public class StockBalancesListViewModel :
 
     protected override async Task PreLoad()
     {
-        if (!_initialized)
+        if (this.Warehouses != null)
         {
-            await Task.WhenAll(
-                base.PreLoad(),
-                this.Warehouses.Initialize(),
-                this.StockSearcher.Initialize()
-            );
-
-            // Читаем настройки приложения
-            AppSettings config = await _configurator.GetConfigAsync<AppSettings>();
-
-            // 1. Проверяем склад из настроек
-            string targetWhId = config?.DefaultWarehouseId;
-
-            // 2. Если не задан — ищем склад, принадлежащий выбранному офису
-            if (string.IsNullOrEmpty(targetWhId) && !string.IsNullOrEmpty(config?.DefaultOfficeId))
-            {
-                targetWhId = this.Warehouses?.List?
-                    .FirstOrDefault(w => !w.IsDisabled && string.Equals(w.OfficeId, config.DefaultOfficeId, StringComparison.OrdinalIgnoreCase))?.Id;
-            }
-
-            if (!string.IsNullOrEmpty(targetWhId))
-            {
-                this._selectedWarehouseIds = new List<object> { targetWhId };
-                this.RaisePropertyChanged(() => this.SelectedWarehouseIds);
-                this.RaisePropertyChanged(() => this.WarehouseIds);
-            }
-            else
-            {
-                this._selectedWarehouseIds = new List<object>();
-            }
-
-            this._initialized = true;
+            this.Warehouses.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id);
         }
-        else
+
+        // 1. Загружаем справочники
+        await Task.WhenAll(
+            this.Warehouses.Initialize(),
+            this.StockSearcher.Initialize()
+        );
+
+        // 2. Инициализируем фильтры базового класса
+        await base.PreLoad();
+
+        if (!this._initialized)
         {
-            await base.PreLoad();
+            this._selectedWarehouseIds = null;
+            this._warehouseId = null;
+            this._selectedWarehouse = null;
+            this.RaisePropertyChanged(nameof(SelectedWarehouseIds));
+            this.RaisePropertyChanged(nameof(WarehouseId));
+            this.RaisePropertyChanged(nameof(SelectedWarehouse));
+            this.RaisePropertyChanged(nameof(WarehouseIds));
+            this._initialized = true;
         }
 
         if (string.IsNullOrEmpty(this.StockId))
@@ -192,22 +282,61 @@ public class StockBalancesListViewModel :
 
     // ── ЗАГРУЗКА ДАННЫХ В ТАБЛИЦУ ──
 
-    // Плитка "All Records"
-    protected override Task<IEnumerable<StockBalanceByTypeWithBalanceAndData>> GetFilteredListAsync(ListFilter filter)
+    protected virtual async Task LoadByFilterAsync(ListFilter filter, bool setBusy = true)
     {
-        return this._repository.GetByTypeAsync(this.WarehouseIds, this.StockId, DateTime.MinValue, DateTime.MaxValue, this.AggregateWarehouses);
+        if (setBusy) this.IsBusy = true;
+        try
+        {
+            if (filter is ListFilterByDate listFilterByDate)
+            {
+                this.DateFilterFrom = listFilterByDate.From;
+                this.DateFilterTill = listFilterByDate.Till;
+                this.List = await this.GetFilteredListByDateAsync(this.DateFilterFrom, this.DateFilterTillInclusive);
+            }
+            else
+            {
+                this.List = await this.GetFilteredListAsync(filter);
+            }
+
+            this.SubCaption = filter.Title;
+        }
+        catch (Exception ex)
+        {
+            this.UserInteractionService?.ShowExceptionMessage(ex);
+        }
+        finally
+        {
+            if (setBusy) this.IsBusy = false;
+        }
+    }
+
+    // Плитка "All Records"
+    protected override async Task<IEnumerable<StockBalanceByTypeWithBalanceAndData>> GetFilteredListAsync(ListFilter filter)
+    {
+        var whIds = this.WarehouseIds;
+        if (whIds.Length == 1 && whIds[0] == "__NO_ACCESS__")
+            return Enumerable.Empty<StockBalanceByTypeWithBalanceAndData>();
+
+        var result = await this._repository.GetByTypeAsync(whIds, this.StockId, DateTime.MinValue, DateTime.MaxValue, this.AggregateWarehouses);
+        return result?.Where(x => string.IsNullOrEmpty(x.WarehouseId) || AccountSecurityHelper.CanRead(this._loginService, x.WarehouseId));
     }
 
     // Фильтры по периодам дат
-    protected override Task<IEnumerable<StockBalanceByTypeWithBalanceAndData>> GetFilteredListByDateAsync(DateTime from, DateTime till)
+    protected override async Task<IEnumerable<StockBalanceByTypeWithBalanceAndData>> GetFilteredListByDateAsync(DateTime from, DateTime till)
     {
-        return this._repository.GetByTypeAsync(this.WarehouseIds, this.StockId, from, till, this.AggregateWarehouses);
+        var whIds = this.WarehouseIds;
+        if (whIds.Length == 1 && whIds[0] == "__NO_ACCESS__")
+            return Enumerable.Empty<StockBalanceByTypeWithBalanceAndData>();
+
+        var result = await this._repository.GetByTypeAsync(whIds, this.StockId, from, till, this.AggregateWarehouses);
+        return result?.Where(x => string.IsNullOrEmpty(x.WarehouseId) || AccountSecurityHelper.CanRead(this._loginService, x.WarehouseId));
     }
 
-    protected override Task<IEnumerable<StockBalanceByTypeWithBalanceAndData>> GetListAsync(
+    protected override async Task<IEnumerable<StockBalanceByTypeWithBalanceAndData>> GetListAsync(
         params Expression<Func<StockBalanceByTypeWithBalanceAndData, bool>>[] predicates)
     {
-        return this._repository.GetByTypeAsync(this.WarehouseIds, this.StockId, DateTime.MinValue, DateTime.MaxValue, this.AggregateWarehouses);
+        var result = await this._repository.GetByTypeAsync(this.WarehouseIds, this.StockId, DateTime.MinValue, DateTime.MaxValue, this.AggregateWarehouses);
+        return result?.Where(x => string.IsNullOrEmpty(x.WarehouseId) || AccountSecurityHelper.CanRead(this._loginService, x.WarehouseId));
     }
 
     // ── ПОДСЧЁТ СЧЁТЧИКОВ НА ПЛИТКАХ ──
@@ -215,14 +344,14 @@ public class StockBalancesListViewModel :
     // Счётчик плитки "All Records"
     protected override async Task<int> CountFilteredListAsync(ListFilter filter)
     {
-        var items = await this._repository.GetByTypeAsync(this.WarehouseIds, this.StockId, DateTime.MinValue, DateTime.MaxValue, this.AggregateWarehouses);
+        var items = await this.GetFilteredListAsync(filter);
         return items?.Count() ?? 0;
     }
 
     // Счётчик для плиток дат (#Today, #This Week, #This Year и т.д.)
     protected override async Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
     {
-        var items = await this._repository.GetByTypeAsync(this.WarehouseIds, this.StockId, from, till, this.AggregateWarehouses);
+        var items = await this.GetFilteredListByDateAsync(from, till);
         return items?.Count() ?? 0;
     }
 

@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
 using System.Threading.Tasks;
 
 namespace Mermer.Api.Endpoints;
@@ -29,6 +30,11 @@ public record UpdatePasswordRequestDto(string? UserId, string? CurrentPassword, 
 
 public static class AuthEndpoints
 {
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = null, // Сохраняет PascalCase (Id, Username, AccountPrivileges)
+        PropertyNameCaseInsensitive = true
+    };
     public static void MapAuthEndpoints(this IEndpointRouteBuilder routes)
     {
         var group = routes.MapGroup("/api/auth").WithTags("Auth");
@@ -61,17 +67,19 @@ public static class AuthEndpoints
 
             var userRoles = user.Roles ?? new List<string>();
 
-            var response = new UserSessionDto(
-                Id: user.Id.ToString(),
-                Username: user.Username,
-                Name: !string.IsNullOrEmpty(user.Description) ? user.Description : user.Username,
-                Role: user.IsAdmin ? "Admin" : (userRoles.FirstOrDefault() ?? "User"),
-                Roles: userRoles,
-                IsAdmin: user.IsAdmin,
-                Token: Guid.NewGuid().ToString()
-            );
+            var response = new
+            {
+                Id = user.Id.ToString(),
+                Username = user.Username,
+                Name = !string.IsNullOrEmpty(user.Description) ? user.Description : user.Username,
+                Role = user.IsAdmin ? "Admin" : (userRoles.FirstOrDefault() ?? "User"),
+                Roles = userRoles,
+                IsAdmin = user.IsAdmin,
+                AccountPrivileges = user.AccountPrivileges,
+                Token = Guid.NewGuid().ToString()
+            };
 
-            return Results.Ok(response);
+            return Results.Json(response, JsonOptions);
         })
         .WithName("Login")
         .WithSummary("Авторизация пользователя в системе");

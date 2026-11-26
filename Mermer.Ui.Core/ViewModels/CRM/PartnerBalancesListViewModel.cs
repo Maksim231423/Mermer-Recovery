@@ -17,6 +17,8 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Services;
+using MvvmCross.Platform;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.CRM;
@@ -30,6 +32,8 @@ public class PartnerBalancesListViewModel :
     private string _partnerId;
     private string _currencyId;
     private bool _loaded;
+    private readonly ILoginService _loginService;
+
 
     public PartnerBalancesListViewModel(
       IMvxMessenger messenger,
@@ -47,52 +51,160 @@ public class PartnerBalancesListViewModel :
         this.Offices = offices;
         this.Partners = partners;
         this.Currencies = currencies;
+        try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
     }
 
-    public System.Collections.Generic.List<object> SelectedOfficeIds
+
+    private string _officeId;
+
+    public virtual string OfficeId
+    {
+        get => this._officeId;
+        set
+        {
+            if (this._officeId == value) return;
+            this._officeId = value;
+            this.RaisePropertyChanged(nameof(OfficeId));
+
+            if (!string.IsNullOrEmpty(value))
+                this._selectedOfficeIds = new List<object> { value };
+            else
+                this._selectedOfficeIds = null;
+
+            this.RaisePropertyChanged(nameof(SelectedOfficeIds));
+            this.RaisePropertyChanged(nameof(OfficeIds));
+            this.OnOfficeFilterChanged();
+        }
+    }
+
+    public string SelectedOfficeId
+    {
+        get => this.OfficeId;
+        set => this.OfficeId = value;
+    }
+
+    private object _selectedOffice;
+    public object SelectedOffice
+    {
+        get => this._selectedOffice;
+        set
+        {
+            this._selectedOffice = value;
+            this.RaisePropertyChanged(nameof(SelectedOffice));
+
+            var id = (value as Mermer.Enterprise.Models.Office)?.Id
+                  ?? (value as Mermer.Data.Models.IModel)?.Id
+                  ?? value?.ToString();
+
+            this.OfficeId = id;
+        }
+    }
+
+    public List<object> SelectedOfficeIds
     {
         get => this._selectedOfficeIds;
         set
         {
-            if (this._selectedOfficeIds != null && value != null && this._selectedOfficeIds.SequenceEqual<object>((IEnumerable<object>)value) || !this.SetProperty<System.Collections.Generic.List<object>>(ref this._selectedOfficeIds, value, nameof(SelectedOfficeIds)) || this.IsBusy)
+            if (this._selectedOfficeIds != null && value != null && this._selectedOfficeIds.SequenceEqual(value))
                 return;
-            this.Initialize();
+
+            this._selectedOfficeIds = value;
+            this._officeId = value?.FirstOrDefault()?.ToString();
+
+            this.RaisePropertyChanged(nameof(SelectedOfficeIds));
+            this.RaisePropertyChanged(nameof(OfficeId));
+            this.RaisePropertyChanged(nameof(OfficeIds));
+
+            this.OnOfficeFilterChanged();
         }
     }
 
-    private List<object> _selectedOfficesList;
-    public List<object> SelectedOfficesList
+    private void OnOfficeFilterChanged()
     {
-        get => _selectedOfficesList;
-        set
+        if (!this._loaded || this.IsBusy) return;
+
+        this.InvokeOnMainThread(async () =>
         {
-            if (SetProperty(ref _selectedOfficesList, value, nameof(SelectedOfficesList)) && !IsBusy)
-            {
-                SelectedOfficeIds = value?
-                    .OfType<Office>()
-                    .Select(o => (object)o.Id)
-                    .ToList() ?? new List<object>();
-            }
-        }
+            if (this.SelectedFilter != null)
+                await this.LoadByFilterAsync(this.SelectedFilter, false);
+            else
+                await this.LoadByDateAsync(false);
+
+            if (this.Filters != null)
+                await Task.WhenAll(this.Filters.Select(f => f.Initialize()));
+        });
     }
 
     public string[] OfficeIds
     {
         get
         {
-            System.Collections.Generic.List<object> selectedOfficeIds = this.SelectedOfficeIds;
-            return (selectedOfficeIds != null ? selectedOfficeIds.Cast<string>().ToArray<string>() : (string[])null) ?? Array.Empty<string>();
+            var list = this.SelectedOfficeIds;
+            if (list == null || !list.Any())
+            {
+                return this.Offices?.List?
+                    .Select(o => o.Id)
+                    .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                    .ToArray() ?? Array.Empty<string>();
+            }
+
+            var ids = new List<string>();
+
+            foreach (var item in list)
+            {
+                if (item == null) continue;
+
+                if (item is Mermer.Enterprise.Models.Office off)
+                {
+                    ids.Add(off.Id);
+                    continue;
+                }
+
+                if (item is Mermer.Data.Models.IModel model)
+                {
+                    ids.Add(model.Id);
+                    continue;
+                }
+
+                string str = item.ToString();
+                if (string.Equals(str, "All", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(str, "Select All", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(str, "SelectAll", StringComparison.OrdinalIgnoreCase))
+                {
+                    return this.Offices?.List?
+                        .Select(o => o.Id)
+                        .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                        .ToArray() ?? Array.Empty<string>();
+                }
+
+                var split = str.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (var s in split)
+                {
+                    var cleanId = s.Trim();
+                    if (!string.IsNullOrEmpty(cleanId) && cleanId != "00000000-0000-0000-0000-000000000000")
+                        ids.Add(cleanId);
+                }
+            }
+
+            var result = ids
+                .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            return result.Length > 0 ? result : new[] { "__NO_ACCESS__" };
         }
     }
+
 
     public virtual string PartnerId
     {
         get => this._partnerId;
         set
         {
-            if (!this.SetProperty<string>(ref this._partnerId, value, nameof(PartnerId)) || this.IsBusy)
+            if (!this.SetProperty<string>(ref this._partnerId, value, nameof(PartnerId)))
                 return;
-            this.Initialize();
+
+            this.OnOfficeFilterChanged();
         }
     }
 
@@ -122,7 +234,7 @@ public class PartnerBalancesListViewModel :
 
         if (this.Offices != null)
         {
-            this.Offices.Filter = x => !x.IsDisabled;
+            this.Offices.Filter = x => !x.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, x.Id);
         }
 
         if (this.Currencies != null)
@@ -137,39 +249,64 @@ public class PartnerBalancesListViewModel :
             Currencies.Initialize()
         );
 
-        if (!_loaded)
+        if (!this._loaded)
         {
-            if (OfficeIds == null || !OfficeIds.Any())
-            {
-                AppSettings config = await _configurator.GetConfigAsync<AppSettings>();
-                if (!string.IsNullOrEmpty(config?.DefaultOfficeId))
-                {
-                    _selectedOfficeIds = new List<object> { config.DefaultOfficeId };
-                }
-                else
-                {
-                    _selectedOfficeIds = new List<object>();
-                }
-                RaisePropertyChanged(() => SelectedOfficeIds);
-            }
-
-            _loaded = true;
+            this._selectedOfficeIds = null;
+            this._officeId = null;
+            this._selectedOffice = null;
+            this.RaisePropertyChanged(nameof(SelectedOfficeIds));
+            this.RaisePropertyChanged(nameof(OfficeId));
+            this.RaisePropertyChanged(nameof(SelectedOffice));
+            this.RaisePropertyChanged(nameof(OfficeIds));
+            this._loaded = true;
         }
 
         CurrencyId = null;
+    }
+
+    protected virtual async Task LoadByFilterAsync(ListFilter filter, bool setBusy = true)
+    {
+        if (setBusy) this.IsBusy = true;
+        try
+        {
+            if (filter is ListFilterByDate listFilterByDate)
+            {
+                this.DateFilterFrom = listFilterByDate.From;
+                this.DateFilterTill = listFilterByDate.Till;
+                this.List = await this.GetFilteredListByDateAsync(this.DateFilterFrom, this.DateFilterTillInclusive);
+            }
+            else
+            {
+                this.List = await this.GetFilteredListAsync(filter);
+            }
+
+            this.SubCaption = filter.Title;
+        }
+        catch (Exception ex)
+        {
+            this.UserInteractionService?.ShowExceptionMessage(ex);
+        }
+        finally
+        {
+            if (setBusy) this.IsBusy = false;
+        }
     }
 
     protected override async Task<IEnumerable<PartnerBalanceByTypeWithBalance>> GetFilteredListByDateAsync(
     DateTime from,
     DateTime till)
     {
-        return this.ApplyCustomCurrencyRate(await this._repository.GetByTypeAsync(from, till, this.PartnerId, this.OfficeIds));
+        var result = await this._repository.GetByTypeAsync(from, till, this.PartnerId, this.OfficeIds);
+        result = result?.Where(x => AccountSecurityHelper.CanRead(this._loginService, x.OfficeId));
+        return this.ApplyCustomCurrencyRate(result);
     }
 
     protected override async Task<IEnumerable<PartnerBalanceByTypeWithBalance>> GetFilteredListAsync(
-      ListFilter filter)
+       ListFilter filter)
     {
-        return this.ApplyCustomCurrencyRate(await this._repository.GetByTypeAsync(DateTime.MinValue, DateTime.MaxValue, this.PartnerId, this.OfficeIds));
+        var result = await this._repository.GetByTypeAsync(DateTime.MinValue, DateTime.MaxValue, this.PartnerId, this.OfficeIds);
+        result = result?.Where(x => AccountSecurityHelper.CanRead(this._loginService, x.OfficeId));
+        return this.ApplyCustomCurrencyRate(result);
     }
 
     private void ApplyCustomCurrencyRate() => this.List = this.ApplyCustomCurrencyRate(this.List);
@@ -240,22 +377,33 @@ public class PartnerBalancesListViewModel :
         });
     }
 
-    protected override Expression<Func<PartnerBalanceByTypeWithBalance, bool>> GetDateFilter(
-      DateTime from,
-      DateTime till)
+    protected override Expression<Func<PartnerBalanceByTypeWithBalance, bool>> GetDateFilter(DateTime from, DateTime till)
     {
-        throw new NotImplementedException();
+        return x => true;
     }
 
-    protected override Task<int> CountListAsync(
+    protected override async Task<IEnumerable<PartnerBalanceByTypeWithBalance>> GetListAsync(
       params Expression<Func<PartnerBalanceByTypeWithBalance, bool>>[] predicates)
     {
-        throw new NotImplementedException();
+        return await this.GetFilteredListByDateAsync(this.DateFilterFrom, this.DateFilterTillInclusive);
     }
 
-    protected override Task<IEnumerable<PartnerBalanceByTypeWithBalance>> GetListAsync(
+    protected override async Task<int> CountListAsync(
       params Expression<Func<PartnerBalanceByTypeWithBalance, bool>>[] predicates)
     {
-        throw new NotImplementedException();
+        var items = await this.GetListAsync(predicates);
+        return items?.Count() ?? 0;
+    }
+
+    protected override async Task<int> CountFilteredListAsync(ListFilter filter)
+    {
+        var items = await this.GetFilteredListAsync(filter);
+        return items?.Count() ?? 0;
+    }
+
+    protected override async Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
+    {
+        var items = await this.GetFilteredListByDateAsync(from, till);
+        return items?.Count() ?? 0;
     }
 }

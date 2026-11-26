@@ -21,6 +21,8 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Services;
+using MvvmCross.Platform;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.FundsManagement;
@@ -36,6 +38,7 @@ public class FundsActionsListViewModel :
     private FundsActionsFilter _parameter;
     private bool _loaded;
     private string _currencyId;
+    private readonly ILoginService _loginService;
 
     public virtual string CurrencyId
     {
@@ -69,9 +72,59 @@ public class FundsActionsListViewModel :
         this.Depositories = depositories;
         this.Types = new LocalizedTransactionTypes("Repricing");
         this.Currencies = currencies;
-
+       
+        try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
         // Исключаем удаленные валюты из списка
         this.Currencies.Filter = c => !c.IsDisabled;
+    }
+
+    private string _depositoryId;
+
+    public string DepositoryId
+    {
+        get => this._depositoryId;
+        set
+        {
+            if (this._depositoryId == value) return;
+            this._depositoryId = value;
+            this.RaisePropertyChanged(nameof(DepositoryId));
+
+            if (!string.IsNullOrEmpty(value))
+            {
+                this._selectedDepositoryIds = new List<object> { value };
+            }
+            else
+            {
+                this._selectedDepositoryIds = null;
+            }
+
+            this.RaisePropertyChanged(nameof(SelectedDepositoryIds));
+            this.RaisePropertyChanged(nameof(DepositoryIds));
+            this.OnDepositoryFilterChanged();
+        }
+    }
+
+    public string SelectedDepositoryId
+    {
+        get => this.DepositoryId;
+        set => this.DepositoryId = value;
+    }
+
+    private object _selectedDepository;
+    public object SelectedDepository
+    {
+        get => this._selectedDepository;
+        set
+        {
+            this._selectedDepository = value;
+            this.RaisePropertyChanged(nameof(SelectedDepository));
+
+            var id = (value as Mermer.Enterprise.Models.Depository)?.Id
+                  ?? (value as Mermer.Data.Models.IModel)?.Id
+                  ?? value?.ToString();
+
+            this.DepositoryId = id;
+        }
     }
 
     public List<object> SelectedDepositoryIds
@@ -82,15 +135,38 @@ public class FundsActionsListViewModel :
             if (this._selectedDepositoryIds != null && value != null && this._selectedDepositoryIds.SequenceEqual(value))
                 return;
 
-            if (!this.SetProperty<List<object>>(ref this._selectedDepositoryIds, value, nameof(SelectedDepositoryIds)))
-                return;
+            this._selectedDepositoryIds = value;
+            this._depositoryId = value?.FirstOrDefault()?.ToString();
 
-            // Если окно уже загружено — вызываем Initialize(), который перезагружает счетчики и таблицу, как кнопка Reload
-            if (_loaded && !this.IsBusy)
-            {
-                this.Initialize();
-            }
+            this.RaisePropertyChanged(nameof(SelectedDepositoryIds));
+            this.RaisePropertyChanged(nameof(DepositoryId));
+            this.RaisePropertyChanged(nameof(DepositoryIds));
+
+            this.OnDepositoryFilterChanged();
         }
+    }
+
+    private void OnDepositoryFilterChanged()
+    {
+        if (!this._loaded || this.IsBusy) return;
+
+        // Запуск строго в UI-диспетчере
+        this.InvokeOnMainThread(async () =>
+        {
+            if (this.SelectedFilter != null)
+            {
+                await this.LoadByFilterAsync(this.SelectedFilter, false);
+            }
+            else
+            {
+                await this.LoadByDateAsync(false);
+            }
+
+            if (this.Filters != null)
+            {
+                await Task.WhenAll(this.Filters.Select(f => f.Initialize()));
+            }
+        });
     }
 
     public string[] DepositoryIds
@@ -98,14 +174,67 @@ public class FundsActionsListViewModel :
         get
         {
             var list = this.SelectedDepositoryIds;
-            if (list == null || !list.Any()) return Array.Empty<string>();
+            if (list == null || !list.Any())
+            {
+                // Если ничего не выбрано — отдаем все кассы, разрешенные пользователю
+                return this.Depositories?.List?
+                    .Select(d => d.Id)
+                    .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                    .ToArray() ?? Array.Empty<string>();
+            }
 
-            return list
-                .SelectMany(x => (x?.ToString() ?? string.Empty).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
-                .Select(x => x.Trim())
-                .Where(x => !string.IsNullOrEmpty(x) && Guid.TryParse(x, out _))
+            var ids = new List<string>();
+
+            foreach (var item in list)
+            {
+                if (item == null) continue;
+
+                // 1. Если UI передал сам объект модели кассы
+                if (item is Mermer.Enterprise.Models.Depository dep)
+                {
+                    ids.Add(dep.Id);
+                    continue;
+                }
+
+                // 2. Если UI передал объект с интерфейсом IModel
+                if (item is Mermer.Data.Models.IModel model)
+                {
+                    ids.Add(model.Id);
+                    continue;
+                }
+
+                // 3. Если передан маркер "Select All"
+                string str = item.ToString();
+                if (string.Equals(str, "All", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(str, "Select All", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(str, "SelectAll", StringComparison.OrdinalIgnoreCase))
+                {
+                    return this.Depositories?.List?
+                        .Select(d => d.Id)
+                        .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                        .ToArray() ?? Array.Empty<string>();
+                }
+
+                // 4. Если передан обычный ID (строка через запятую или GUID)
+                var split = str.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (var s in split)
+                {
+                    var cleanId = s.Trim();
+                    if (!string.IsNullOrEmpty(cleanId) && cleanId != "00000000-0000-0000-0000-000000000000")
+                    {
+                        ids.Add(cleanId);
+                    }
+                }
+            }
+
+            var result = ids
+                .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
+
+            // Если список был задан, но все ID оказались отфильтрованы — возвращаем заведомо невалидный ID,
+            // чтобы репозиторий не вернул все записи подряд
+            return result.Length > 0 ? result : new[] { "__NO_ACCESS__" };
         }
     }
 
@@ -122,24 +251,7 @@ public class FundsActionsListViewModel :
 
     protected override async Task PreLoad()
     {
-        if (!_loaded)
-        {
-            if (_parameter != null)
-            {
-                SelectedDepositoryIds = _parameter.DepositoryIds?.Cast<object>().ToList() ?? new List<object>();
-                DateFilterFrom = _parameter.DateFrom;
-                DateFilterTill = _parameter.DateTill;
-            }
-            else
-            {
-                var config = await _configurator.GetConfigAsync<AppSettings>();
-                if (config != null && !string.IsNullOrEmpty(config.DefaultDepositoryId))
-                {
-                    SelectedDepositoryIds = new List<object> { config.DefaultDepositoryId };
-                }
-            }
-        }
-
+        this.Depositories.Filter = d => !d.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, d.Id);
         this.Currencies.Filter = c => !c.IsDisabled;
 
         await Task.WhenAll(
@@ -148,6 +260,18 @@ public class FundsActionsListViewModel :
             Partners.Initialize(),
             Currencies.Initialize()
         );
+
+        if (!this._loaded)
+        {
+            this._selectedDepositoryIds = null;
+            this._depositoryId = null;
+            this._selectedDepository = null;
+            this.RaisePropertyChanged(nameof(SelectedDepositoryIds));
+            this.RaisePropertyChanged(nameof(DepositoryId));
+            this.RaisePropertyChanged(nameof(SelectedDepository));
+            this.RaisePropertyChanged(nameof(DepositoryIds));
+            this._loaded = true;
+        }
 
         // По умолчанию пусто, то есть (none)
         this._currencyId = null;
@@ -195,25 +319,35 @@ public class FundsActionsListViewModel :
     }
 
     // Подсчет всегда идет по датам и кассам, currencyId передается null
-    protected override Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
+    protected override async Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
     {
-        return this._repository.CountAsync(from, till, null, this.DepositoryIds);
+        var depIds = this.DepositoryIds;
+        if (depIds.Length == 1 && depIds[0] == "__NO_ACCESS__")
+            return 0;
+
+        return await this._repository.CountAsync(from, till, null, depIds);
     }
 
-    protected override Task<int> CountFilteredListAsync(ListFilter filter)
+    protected override async Task<int> CountFilteredListAsync(ListFilter filter)
     {
-        return this._repository.CountAsync(null, null, null, this.DepositoryIds);
+        var depIds = this.DepositoryIds;
+        if (depIds.Length == 1 && depIds[0] == "__NO_ACCESS__")
+            return 0;
+
+        return await this._repository.CountAsync(null, null, null, depIds);
     }
 
     protected override async Task<IEnumerable<FundsAction>> GetFilteredListByDateAsync(DateTime from, DateTime till)
     {
         var result = await this._repository.GetAsync(from, till, null, this.DepositoryIds);
+        result = result?.Where(x => AccountSecurityHelper.CanRead(this._loginService, x.ActionDepositoryId));
         return ApplyCustomCurrencyRate(result).ToList();
     }
 
     protected override async Task<IEnumerable<FundsAction>> GetFilteredListAsync(ListFilter filter)
     {
         var result = await this._repository.GetAsync(null, null, null, this.DepositoryIds);
+        result = result?.Where(x => AccountSecurityHelper.CanRead(this._loginService, x.ActionDepositoryId));
         return ApplyCustomCurrencyRate(result).ToList();
     }
 

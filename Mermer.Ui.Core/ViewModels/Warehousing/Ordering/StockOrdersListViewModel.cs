@@ -85,47 +85,77 @@ public class StockOrdersListViewModel : TransactionsListViewModel<StockOrder>
 
     public Reference<Warehouse> Warehouses { get; }
 
-  protected override Task PreLoad() => Task.WhenAll(base.PreLoad(), this.Warehouses.Initialize(), this.Partners.Initialize());
-
-    protected override Task<int> CountFilteredListAsync(ListFilter filter)
+    protected override async Task PreLoad()
     {
-        if (filter?.Tag == null) return base.CountFilteredListAsync(filter);
+        await Task.WhenAll(base.PreLoad(), this.Warehouses.Initialize(), this.Partners.Initialize());
 
-        switch (filter.Tag.ToString())
+        if (this.Warehouses != null)
         {
-            case "My Orders":
-                string userId = this._loginService.Session?.UserId;
-                if (string.IsNullOrEmpty(userId)) return Task.FromResult(0);
-                return this.Repository.CountAsync((Expression<Func<StockOrder, bool>>)(x => x.UserId == userId));
-            case "Open":
-                return this.Repository.CountAsync((Expression<Func<StockOrder, bool>>)(x => !x.IsCompleted && !x.IsDisabled));
-            case "Completed":
-                return this.Repository.CountAsync((Expression<Func<StockOrder, bool>>)(x => x.IsCompleted && !x.IsDisabled));
-            case "Deleted":
-                return this.Repository.CountAsync((Expression<Func<StockOrder, bool>>)(x => x.IsDisabled));
-            default:
-                return base.CountFilteredListAsync(filter);
+            this.Warehouses.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id);
+            this.Warehouses.RaisePropertyChanged("List");
         }
     }
 
-    protected override Task<IEnumerable<StockOrder>> GetFilteredListAsync(ListFilter filter)
+    protected override async Task PostLoad()
     {
-        if (filter?.Tag == null) return base.GetFilteredListAsync(filter);
+        await base.PostLoad();
 
-        switch (filter.Tag.ToString())
+        if (this.Warehouses != null)
+        {
+            this.Warehouses.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id);
+            this.Warehouses.RaisePropertyChanged("List");
+        }
+    }
+
+    protected override async Task<int> CountFilteredListAsync(ListFilter filter)
+    {
+        if (this._loginService?.Session == null || this._loginService.Session.IsAdmin || this._loginService.Session.Accounts == null)
+        {
+            switch (filter?.Tag?.ToString())
+            {
+                case "My Orders":
+                    string uId = this._loginService.Session?.UserId;
+                    return string.IsNullOrEmpty(uId) ? 0 : await this.Repository.CountAsync(x => x.UserId == uId);
+                case "Open":
+                    return await this.Repository.CountAsync(x => !x.IsCompleted && !x.IsDisabled);
+                case "Completed":
+                    return await this.Repository.CountAsync(x => x.IsCompleted && !x.IsDisabled);
+                case "Deleted":
+                    return await this.Repository.CountAsync(x => x.IsDisabled);
+                default:
+                    return await base.CountFilteredListAsync(filter);
+            }
+        }
+
+        var items = await this.GetFilteredListAsync(filter);
+        return items?.Count() ?? 0;
+    }
+
+    protected override async Task<IEnumerable<StockOrder>> GetFilteredListAsync(ListFilter filter)
+    {
+        IEnumerable<StockOrder> raw;
+        switch (filter?.Tag?.ToString())
         {
             case "My Orders":
                 string userId = this._loginService.Session?.UserId;
-                if (string.IsNullOrEmpty(userId)) return Task.FromResult(Enumerable.Empty<StockOrder>());
-                return this.Repository.GetAsync((Expression<Func<StockOrder, bool>>)(x => x.UserId == userId));
+                raw = string.IsNullOrEmpty(userId)
+                    ? Enumerable.Empty<StockOrder>()
+                    : await this.Repository.GetAsync(x => x.UserId == userId);
+                break;
             case "Open":
-                return this.Repository.GetAsync((Expression<Func<StockOrder, bool>>)(x => !x.IsCompleted && !x.IsDisabled));
+                raw = await this.Repository.GetAsync(x => !x.IsCompleted && !x.IsDisabled);
+                break;
             case "Completed":
-                return this.Repository.GetAsync((Expression<Func<StockOrder, bool>>)(x => x.IsCompleted && !x.IsDisabled));
+                raw = await this.Repository.GetAsync(x => x.IsCompleted && !x.IsDisabled);
+                break;
             case "Deleted":
-                return this.Repository.GetAsync((Expression<Func<StockOrder, bool>>)(x => x.IsDisabled));
+                raw = await this.Repository.GetAsync(x => x.IsDisabled);
+                break;
             default:
-                return base.GetFilteredListAsync(filter);
+                raw = await base.GetFilteredListAsync(filter);
+                break;
         }
+
+        return ApplySecurityFilter(raw);
     }
 }

@@ -260,6 +260,9 @@ namespace Mermer.Ui.Pc.Services
             bool isNew = string.IsNullOrEmpty(entity.Id) || entity.Id == Guid.Empty.ToString();
             if (isNew) entity.Id = Guid.NewGuid().ToString();
 
+            entity.Date = DateTime.SpecifyKind(entity.Date, DateTimeKind.Unspecified);
+            entity.DueDate = DateTime.SpecifyKind(entity.DueDate, DateTimeKind.Unspecified);
+
             _cardCache[entity.Id] = entity;
 
             try

@@ -21,18 +21,18 @@ public static class AggregatedStockOrdersEndpoints
         var group = app.MapGroup("/api/warehousing/aggregated-orders").WithTags("AggregatedStockOrders");
 
         // 1. СПИСОК СВОДНЫХ ЗАКАЗОВ (С ПАГИНАЦИЕЙ)
-        group.MapGet("/", async (DateTime? from, DateTime? till, string? warehouseId, int? limit, int? offset, MermerDbContext db, CancellationToken ct) =>
+        group.MapGet("/", async (DateTimeOffset? from, DateTimeOffset? till, string? warehouseId, int? limit, int? offset, MermerDbContext db, CancellationToken ct) =>
         {
             int take = limit.HasValue ? Math.Clamp(limit.Value, 1, 1000) : 200;
             int skip = offset.GetValueOrDefault(0);
 
             DateTimeOffset startDate = from.HasValue
-                ? new DateTimeOffset(DateTime.SpecifyKind(from.Value, DateTimeKind.Utc), TimeSpan.Zero)
-                : new DateTimeOffset(DateTime.SpecifyKind(DateTime.Now.AddMonths(-1), DateTimeKind.Utc), TimeSpan.Zero);
+    ? new DateTimeOffset(from.Value.DateTime, TimeSpan.Zero)
+    : new DateTimeOffset(DateTime.UtcNow.AddMonths(-1).Date, TimeSpan.Zero);
 
             DateTimeOffset endDate = till.HasValue
-                ? new DateTimeOffset(DateTime.SpecifyKind(till.Value.TimeOfDay == TimeSpan.Zero ? till.Value.Date.AddDays(1).AddTicks(-1) : till.Value, DateTimeKind.Utc), TimeSpan.Zero)
-                : new DateTimeOffset(DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc), TimeSpan.Zero);
+                ? new DateTimeOffset(till.Value.TimeOfDay == TimeSpan.Zero ? till.Value.DateTime.Date.AddDays(1).AddTicks(-1) : till.Value.DateTime, TimeSpan.Zero)
+                : new DateTimeOffset(DateTime.UtcNow.Date.AddDays(1).AddTicks(-1), TimeSpan.Zero);
 
             var query = db.AggregatedStockOrders
                 .AsNoTracking()
@@ -156,10 +156,10 @@ public static class AggregatedStockOrdersEndpoints
                 else if (field.Equals("Date", StringComparison.OrdinalIgnoreCase))
                 {
                     // СТАЛО:
-                    var today = DateTime.Today;
-                    var todayUtc = new DateTimeOffset(DateTime.SpecifyKind(today, DateTimeKind.Utc), TimeSpan.Zero);
+                    var today = DateTime.UtcNow.Date;
+                    var todayUtc = new DateTimeOffset(today, TimeSpan.Zero);
                     var weekStart = todayUtc.AddDays(-7);
-                    var monthStart = new DateTimeOffset(DateTime.SpecifyKind(new DateTime(today.Year, today.Month, 1), DateTimeKind.Utc), TimeSpan.Zero);
+                    var monthStart = new DateTimeOffset(new DateTime(today.Year, today.Month, 1), TimeSpan.Zero);
 
                     var countToday = await db.AggregatedStockOrders.CountAsync(r => !r.IsDisabled && r.Date >= todayUtc, ct);
                     var countWeek = await db.AggregatedStockOrders.CountAsync(r => !r.IsDisabled && r.Date >= weekStart, ct);
@@ -208,10 +208,21 @@ public static class AggregatedStockOrdersEndpoints
             bool isCompleted = GetBoolProp(root, "isCompleted", "IsCompleted");
             bool isDisabled = GetBoolProp(root, "isDisabled", "IsDisabled");
 
-            DateTimeOffset date = new DateTimeOffset(DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc));
+            DateTimeOffset date = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
             string? dateStr = GetStringProp(root, "date", "Date");
-            if (!string.IsNullOrEmpty(dateStr) && DateTime.TryParse(dateStr, out var pDate))
-                date = new DateTimeOffset(DateTime.SpecifyKind(pDate, DateTimeKind.Utc));
+            if (!string.IsNullOrEmpty(dateStr))
+            {
+                // DateTimeOffset парсит строку с любым поясом (+02:00 или +05:00),
+                // а dto.DateTime забирает «настенные» цифры часов и минут без конвертации
+                if (DateTimeOffset.TryParse(dateStr, out var dto))
+                {
+                    date = new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+                }
+                else if (DateTime.TryParse(dateStr, out var dt))
+                {
+                    date = new DateTimeOffset(dt, TimeSpan.Zero);
+                }
+            }
 
             var tagsList = ExtractTagsFromRawJson(root);
 

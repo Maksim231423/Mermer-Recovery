@@ -20,6 +20,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
+using System.Linq;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Warehousing.Revisioning;
@@ -91,65 +92,102 @@ public class StockRevisionsListViewModel : TransactionsListViewModel<StockRevisi
 
   public Reference<Warehouse> Warehouses { get; }
 
-  protected override Task PreLoad() => Task.WhenAll(base.PreLoad(), this.Warehouses.Initialize());
+    protected override async Task PreLoad()
+    {
+        await base.PreLoad();
+        await this.Warehouses.Initialize();
+        ApplySecurityFilters();
+    }
 
-  protected override async Task OnCreateNewAsync()
-  {
-    StockRevisionsListViewModel revisionsListViewModel = this;
-    try
+    protected override async Task PostLoad()
     {
-      StockRevisionsListNewRevisionViewModel.Result result = await revisionsListViewModel.NavigationService.Navigate<StockRevisionsListNewRevisionViewModel, IEnumerable<Warehouse>, StockRevisionsListNewRevisionViewModel.Result>(revisionsListViewModel.Warehouses.List);
-      if (result == null)
-        return;
-      StockRevision stockRevision1 = new StockRevision();
-      stockRevision1.Id = Guid.NewGuid().ToString();
-      StockRevision stockRevision2 = stockRevision1;
-      stockRevision2.Code = await revisionsListViewModel._codeGentor.GetNextCode();
-      stockRevision1.Date = result.StartDate;
-      stockRevision1.WarehouseId = result.WarehouseId;
-      stockRevision1.UserId = revisionsListViewModel._loginService.Session.UserId;
-      stockRevision1.UserName = revisionsListViewModel._loginService.Session.Username;
-      StockRevision revision = stockRevision1;
-      stockRevision2 = (StockRevision) null;
-      stockRevision1 = (StockRevision) null;
-      await revisionsListViewModel.Repository.CreateAsync(revision);
-      await revisionsListViewModel.NavigationService.Navigate<StockRevisionDetailsViewModel, string>(revision.Id);
-      result = (StockRevisionsListNewRevisionViewModel.Result) null;
-      revision = (StockRevision) null;
+        await base.PostLoad();
+        ApplySecurityFilters();
     }
-    catch (Exception ex)
-    {
-      revisionsListViewModel.UserInteractionService.ShowExceptionMessage(ex);
-    }
-  }
 
-  protected override Task<int> CountFilteredListAsync(ListFilter filter)
-  {
-    switch (filter.Tag.ToString())
+    private void ApplySecurityFilters()
     {
-      case "Active":
-        return this.Repository.CountAsync((Expression<Func<StockRevision, bool>>) (x => !x.IsCompleted && !x.IsDisabled));
-      case "Completed":
-        return this.Repository.CountAsync((Expression<Func<StockRevision, bool>>) (x => x.IsCompleted && !x.IsDisabled));
-      case "Deleted":
-        return this.Repository.CountAsync((Expression<Func<StockRevision, bool>>) (x => x.IsDisabled));
-      default:
-        return base.CountFilteredListAsync(filter);
+        if (this.Warehouses != null)
+        {
+            this.Warehouses.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id);
+            this.Warehouses.RaisePropertyChanged("List");
+        }
     }
-  }
 
-  protected override Task<IEnumerable<StockRevision>> GetFilteredListAsync(ListFilter filter)
-  {
-    switch (filter.Tag.ToString())
+    protected override async Task OnCreateNewAsync()
     {
-      case "Active":
-        return this.Repository.GetAsync((Expression<Func<StockRevision, bool>>) (x => !x.IsCompleted && !x.IsDisabled));
-      case "Completed":
-        return this.Repository.GetAsync((Expression<Func<StockRevision, bool>>) (x => x.IsCompleted && !x.IsDisabled));
-      case "Deleted":
-        return this.Repository.GetAsync((Expression<Func<StockRevision, bool>>) (x => x.IsDisabled));
-      default:
-        return base.GetFilteredListAsync(filter);
+        try
+        {
+            ApplySecurityFilters();
+
+            // Передаем в мастер создания только склады с правом совершения операций (Operate)
+            var operateWarehouses = this.Warehouses.List
+                .Where(w => !w.IsDisabled && AccountSecurityHelper.CanOperate(this._loginService, w.Id))
+                .ToList();
+
+            var result = await this.NavigationService.Navigate<StockRevisionsListNewRevisionViewModel, IEnumerable<Warehouse>, StockRevisionsListNewRevisionViewModel.Result>(operateWarehouses);
+            if (result == null)
+                return;
+
+            var stockRevision = new StockRevision
+            {
+                Id = Guid.NewGuid().ToString(),
+                Code = await this._codeGentor.GetNextCode(),
+                Date = result.StartDate,
+                WarehouseId = result.WarehouseId,
+                UserId = this._loginService.Session?.UserId,
+                UserName = this._loginService.Session?.Username
+            };
+
+            await this.Repository.CreateAsync(stockRevision);
+            await this.NavigationService.Navigate<StockRevisionDetailsViewModel, string>(stockRevision.Id);
+        }
+        catch (Exception ex)
+        {
+            this.UserInteractionService.ShowExceptionMessage(ex);
+        }
     }
-  }
+
+    protected override async Task<int> CountFilteredListAsync(ListFilter filter)
+    {
+        if (this._loginService?.Session == null || this._loginService.Session.IsAdmin || this._loginService.Session.Accounts == null)
+        {
+            switch (filter?.Tag?.ToString())
+            {
+                case "Active":
+                    return await this.Repository.CountAsync(x => !x.IsCompleted && !x.IsDisabled);
+                case "Completed":
+                    return await this.Repository.CountAsync(x => x.IsCompleted && !x.IsDisabled);
+                case "Deleted":
+                    return await this.Repository.CountAsync(x => x.IsDisabled);
+                default:
+                    return await base.CountFilteredListAsync(filter);
+            }
+        }
+
+        var items = await this.GetFilteredListAsync(filter);
+        return items?.Count() ?? 0;
+    }
+
+    protected override async Task<IEnumerable<StockRevision>> GetFilteredListAsync(ListFilter filter)
+    {
+        IEnumerable<StockRevision> raw;
+        switch (filter?.Tag?.ToString())
+        {
+            case "Active":
+                raw = await this.Repository.GetAsync(x => !x.IsCompleted && !x.IsDisabled);
+                break;
+            case "Completed":
+                raw = await this.Repository.GetAsync(x => x.IsCompleted && !x.IsDisabled);
+                break;
+            case "Deleted":
+                raw = await this.Repository.GetAsync(x => x.IsDisabled);
+                break;
+            default:
+                raw = await base.GetFilteredListAsync(filter);
+                break;
+        }
+
+        return ApplySecurityFilter(raw);
+    }
 }

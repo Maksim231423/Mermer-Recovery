@@ -183,7 +183,7 @@ public class PgInvoicesRepository : IInvoicesRepository
         {
             Id = ((Guid)r.id).ToString(),
             Code = (string?)r.code,
-            Date = (DateTime)r.date,
+            Date = DateTime.SpecifyKind(((DateTimeOffset)r.date).UtcDateTime, DateTimeKind.Unspecified),
             InvoiceType = Enum.Parse<InvoiceType>((string)r.invoice_type),
             IsCompleted = (bool)r.is_completed,
             IsDisabled = (bool)r.is_disabled,
@@ -382,8 +382,8 @@ public class PgInvoicesRepository : IInvoicesRepository
         {
             Id = ((Guid)r.id).ToString(),
             Code = (string?)r.code,
-            Date = (DateTime)r.date,
-            DueDate = (DateTime?)r.due_date,
+            Date = DateTime.SpecifyKind(((DateTimeOffset)r.date).UtcDateTime, DateTimeKind.Unspecified),
+            DueDate = r.due_date != null ? DateTime.SpecifyKind(((DateTimeOffset)r.due_date).UtcDateTime, DateTimeKind.Unspecified) : null,
             UserName = (string?)r.user_name,
             OfficeId = ((Guid?)r.office_id)?.ToString(),
             InvoiceType = Enum.Parse<InvoiceType>((string)r.invoice_type),
@@ -395,7 +395,7 @@ public class PgInvoicesRepository : IInvoicesRepository
             ChangesTotal = (decimal)r.changes_total,
             PartnerDebit = (decimal)r.partner_debit,
             PartnerCredit = (decimal)r.partner_credit,
-            LastPaymentDate = (DateTime?)r.last_payment_date
+            LastPaymentDate = r.last_payment_date != null ? DateTime.SpecifyKind(((DateTimeOffset)r.last_payment_date).UtcDateTime, DateTimeKind.Unspecified) : null
         }).ToList();
     }
 
@@ -420,12 +420,15 @@ public class PgInvoicesRepository : IInvoicesRepository
     {
         model.Id ??= Guid.NewGuid().ToString();
         var entity = MapToEntity(model);
+        entity.Date = new DateTimeOffset(model.Date.Year, model.Date.Month, model.Date.Day, model.Date.Hour, model.Date.Minute, model.Date.Second, TimeSpan.Zero);
 
         Guid invoiceId = entity.Id;
         foreach (var l in model.Lines ?? Enumerable.Empty<InvoiceLine>()) entity.Lines.Add(MapLineToEntity(l, invoiceId));
         foreach (var d in model.Discounts ?? Enumerable.Empty<InvoiceDiscount>()) entity.Discounts.Add(MapDiscountToEntity(d, invoiceId));
-        foreach (var p in model.Payments ?? Enumerable.Empty<InvoicePayment>()) entity.Payments.Add(MapPaymentToEntity(p, invoiceId, "Payment"));
-        foreach (var c in model.Changes ?? Enumerable.Empty<InvoicePayment>()) entity.Payments.Add(MapPaymentToEntity(c, invoiceId, "Change"));
+        foreach (var p in model.Payments ?? Enumerable.Empty<InvoicePayment>())
+            entity.Payments.Add(MapPaymentToEntity(p, invoiceId, "Payment", entity.DisplayCurrencyId));
+        foreach (var c in model.Changes ?? Enumerable.Empty<InvoicePayment>())
+            entity.Payments.Add(MapPaymentToEntity(c, invoiceId, "Change", entity.DisplayCurrencyId));
         foreach (var o in model.Overheads ?? Enumerable.Empty<InvoiceOverhead>()) entity.Overheads.Add(MapOverheadToEntity(o, invoiceId));
 
         _db.Invoices.Add(entity);
@@ -446,8 +449,10 @@ public class PgInvoicesRepository : IInvoicesRepository
 
         // 1. Обновляем реквизиты шапки
         entity.Code = model.Code;
-        entity.Date = new DateTimeOffset(DateTime.SpecifyKind(model.Date, DateTimeKind.Utc), TimeSpan.Zero);
-        entity.DueDate = model.DueDate.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(model.DueDate.Value, DateTimeKind.Utc), TimeSpan.Zero) : null;
+        entity.Date = new DateTimeOffset(model.Date.Year, model.Date.Month, model.Date.Day, model.Date.Hour, model.Date.Minute, model.Date.Second, TimeSpan.Zero);
+        entity.DueDate = model.DueDate.HasValue
+            ? new DateTimeOffset(model.DueDate.Value.Year, model.DueDate.Value.Month, model.DueDate.Value.Day, model.DueDate.Value.Hour, model.DueDate.Value.Minute, model.DueDate.Value.Second, TimeSpan.Zero)
+            : null;
         entity.InvoiceType = model.InvoiceType.ToString();
         entity.IsCompleted = model.IsCompleted;
         entity.IsDisabled = model.IsDisabled;
@@ -499,9 +504,9 @@ public class PgInvoicesRepository : IInvoicesRepository
 
         var newPayments = new List<InvoicePaymentEntity>();
         if (model.Payments != null && model.Payments.Count > 0)
-            newPayments.AddRange(model.Payments.Select(p => MapPaymentToEntity(p, guid, "Payment")));
+            newPayments.AddRange(model.Payments.Select(p => MapPaymentToEntity(p, guid, "Payment", entity.DisplayCurrencyId)));
         if (model.Changes != null && model.Changes.Count > 0)
-            newPayments.AddRange(model.Changes.Select(c => MapPaymentToEntity(c, guid, "Change")));
+            newPayments.AddRange(model.Changes.Select(c => MapPaymentToEntity(c, guid, "Change", entity.DisplayCurrencyId)));
 
         if (newPayments.Count > 0)
         {
@@ -598,14 +603,14 @@ public class PgInvoicesRepository : IInvoicesRepository
 
     private static Invoice MapToModel(InvoiceEntity e)
     {
-        var defaultCurrencyId = e.DisplayCurrencyId?.ToString();
+        var docCurrencyId = e.DisplayCurrencyId?.ToString();
 
         return new Invoice
         {
             Id = e.Id.ToString(),
             Code = e.Code,
-            Date = e.Date.UtcDateTime,
-            DueDate = e.DueDate?.UtcDateTime,
+            Date = DateTime.SpecifyKind(e.Date.UtcDateTime, DateTimeKind.Unspecified),
+            DueDate = e.DueDate.HasValue ? DateTime.SpecifyKind(e.DueDate.Value.UtcDateTime, DateTimeKind.Unspecified) : null,
             InvoiceType = Enum.Parse<InvoiceType>(e.InvoiceType),
             IsCompleted = e.IsCompleted,
             IsDisabled = e.IsDisabled,
@@ -613,7 +618,7 @@ public class PgInvoicesRepository : IInvoicesRepository
             WarehouseId = e.WarehouseId?.ToString(),
             DepositoryId = e.DepositoryId?.ToString(),
             PartnerId = e.PartnerId?.ToString(),
-            DisplayCurrencyId = defaultCurrencyId,
+            DisplayCurrencyId = docCurrencyId,
             StockPriceGroup = e.StockPriceGroup,
             DebitCreditLeftAmount = e.DebitCreditLeftAmount,
             Description = e.Description,
@@ -633,7 +638,7 @@ public class PgInvoicesRepository : IInvoicesRepository
                     UnitId = unitId,
                     Quantity = l.Quantity,
                     Price = l.Price,
-                    CurrencyId = l.CurrencyId?.ToString() ?? defaultCurrencyId,
+                    CurrencyId = l.CurrencyId?.ToString() ?? docCurrencyId,
                     SortOrder = l.SortOrder
                 };
             }).ToList(),
@@ -651,8 +656,8 @@ public class PgInvoicesRepository : IInvoicesRepository
                 {
                     Id = p.Id.ToString(),
                     Amount = p.Amount,
-                    // Гарантируем, что у платежа есть CurrencyId (если null, берем валюту документа)
-                    CurrencyId = p.CurrencyId?.ToString() ?? defaultCurrencyId,
+                    // Валюта платежа ВСЕГДА совпадает с валютой документа, если не задана явно
+                    CurrencyId = p.CurrencyId?.ToString() ?? docCurrencyId,
                     SortOrder = p.SortOrder
                 }).ToList(),
             Changes = e.Payments
@@ -661,14 +666,14 @@ public class PgInvoicesRepository : IInvoicesRepository
                 {
                     Id = p.Id.ToString(),
                     Amount = p.Amount,
-                    CurrencyId = p.CurrencyId?.ToString() ?? defaultCurrencyId,
+                    CurrencyId = p.CurrencyId?.ToString() ?? docCurrencyId,
                     SortOrder = p.SortOrder
                 }).ToList(),
             Overheads = e.Overheads.Select(o => new InvoiceOverhead
             {
                 Id = o.Id.ToString(),
                 Amount = o.Amount,
-                CurrencyId = o.CurrencyId?.ToString() ?? defaultCurrencyId,
+                CurrencyId = o.CurrencyId?.ToString() ?? docCurrencyId,
                 Description = o.Description,
                 SortOrder = o.SortOrder
             }).ToList()
@@ -689,8 +694,10 @@ public class PgInvoicesRepository : IInvoicesRepository
         {
             Id = id == Guid.Empty ? Guid.NewGuid() : id,
             Code = m.Code,
-            Date = new DateTimeOffset(DateTime.SpecifyKind(m.Date, DateTimeKind.Utc), TimeSpan.Zero),
-            DueDate = m.DueDate.HasValue ? new DateTimeOffset(DateTime.SpecifyKind(m.DueDate.Value, DateTimeKind.Utc), TimeSpan.Zero) : null,
+            Date = new DateTimeOffset(m.Date.Year, m.Date.Month, m.Date.Day, m.Date.Hour, m.Date.Minute, m.Date.Second, TimeSpan.Zero),
+            DueDate = m.DueDate.HasValue
+            ? new DateTimeOffset(m.DueDate.Value.Year, m.DueDate.Value.Month, m.DueDate.Value.Day, m.DueDate.Value.Hour, m.DueDate.Value.Minute, m.DueDate.Value.Second, TimeSpan.Zero)
+            : null,
             InvoiceType = m.InvoiceType.ToString(),
             IsCompleted = m.IsCompleted,
             IsDisabled = m.IsDisabled,
@@ -748,9 +755,12 @@ public class PgInvoicesRepository : IInvoicesRepository
     }
 
     private static InvoicePaymentEntity MapPaymentToEntity(
-    InvoicePayment p, Guid invoiceId, string paymentType)
+     InvoicePayment p, Guid invoiceId, string paymentType, Guid? fallbackCurrencyId = null)
     {
         Guid.TryParse(p.CurrencyId, out var currencyId);
+        if (currencyId == Guid.Empty && fallbackCurrencyId.HasValue)
+            currencyId = fallbackCurrencyId.Value;
+
         return new InvoicePaymentEntity
         {
             Id = Guid.TryParse(p.Id, out var pid) && pid != Guid.Empty ? pid : Guid.NewGuid(),

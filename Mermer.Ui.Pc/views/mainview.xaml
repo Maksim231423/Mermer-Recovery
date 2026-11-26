@@ -180,8 +180,18 @@
                                                   Glyph="pack://application:,,,/DevExpress.Images.v21.2;component/DevAV/Actions/HideProduct_32x32.png"
                                                   IsChecked="{Binding AutoHideMenu, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" 
                                                   Content="{Localize 'Menu Always Visible'}"/>
-            <dxwui:HamburgerMenuBottomBarNavigationButton Placement="Left" Content="{Localize 'Check For Updates'}" Click="CheckUpdatesBtn_Click" Glyph="{dx:DXImageOffice2013 Image=Download_32x32.png}"/>
-            <dxwui:HamburgerMenuBottomBarNavigationButton Placement="Right" Glyph="pack://application:,,,/DevExpress.Images.v21.2;component/DevAV/People/Walking_32x32.png" Content="{Localize Logout}" Command="{Binding LogoutCommand}"/>
+
+            <!-- БЫЛО: Click="CheckUpdatesBtn_Click" -->
+            <!-- СТАЛО: Command="{Binding CheckUpdateCommand}" -->
+            <dxwui:HamburgerMenuBottomBarNavigationButton Placement="Left" 
+                                                          Content="{Localize 'Check For Updates'}" 
+                                                          Command="{Binding CheckUpdateCommand}" 
+                                                          Glyph="{dx:DXImageOffice2013 Image=Download_32x32.png}"/>
+
+            <dxwui:HamburgerMenuBottomBarNavigationButton Placement="Right" 
+                                                          Glyph="pack://application:,,,/DevExpress.Images.v21.2;component/DevAV/People/Walking_32x32.png" 
+                                                          Content="{Localize Logout}" 
+                                                          Command="{Binding LogoutCommand}"/>
         </dxwui:HamburgerMenu.BottomBarItems>
 
         <ContentControl.Content>
@@ -327,6 +337,6 @@
 
                 </dx:DXTabControl>
             </Grid>
-        </ContentControl.Content>
+        </ContentControl.Content>  
     </dxwui:HamburgerMenu>
 </mvx:MvxWpfView>

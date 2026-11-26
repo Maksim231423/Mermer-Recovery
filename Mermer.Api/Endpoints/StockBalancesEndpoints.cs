@@ -139,11 +139,12 @@ public static class StockBalancesEndpoints
         // 2. ОТЧЕТ ПО ТИПАМ ДОКУМЕНТОВ
         group.MapGet("/by-type", async (HttpRequest req, MermerDbContext db, CancellationToken ct) =>
         {
-            string? fromStr = req.Query["dateFrom"].FirstOrDefault();
-            string? tillStr = req.Query["dateTill"].FirstOrDefault();
+            // Поддерживаем как dateFrom/dateTill, так и from/till
+            string? fromStr = req.Query["dateFrom"].FirstOrDefault() ?? req.Query["from"].FirstOrDefault();
+            string? tillStr = req.Query["dateTill"].FirstOrDefault() ?? req.Query["till"].FirstOrDefault();
 
             DateTimeOffset dateFrom = !string.IsNullOrEmpty(fromStr) ? ParseFilterOffset(fromStr, isTill: false) : DateTimeOffset.MinValue;
-            DateTimeOffset dateTill = !string.IsNullOrEmpty(tillStr) ? ParseFilterOffset(tillStr, isTill: true) : DateTimeOffset.MaxValue;
+            DateTimeOffset dateTill = !string.IsNullOrEmpty(tillStr) ? ParseFilterOffset(tillStr, isTill: true, fromRaw: fromStr) : DateTimeOffset.MaxValue;
             bool isAllTime = string.IsNullOrEmpty(fromStr);
 
             if ((dateTill - dateFrom).TotalDays > 7000)
@@ -619,11 +620,29 @@ public static class StockBalancesEndpoints
     {
         if (string.IsNullOrWhiteSpace(raw))
         {
-            return new DateTimeOffset(DateTime.SpecifyKind(DateTime.Today.AddDays(1).AddTicks(-1), DateTimeKind.Utc), TimeSpan.Zero);
+            return new DateTimeOffset(DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc), TimeSpan.Zero);
         }
 
         raw = raw.Replace(" ", "+").Trim();
-        if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        DateTime dt;
+        bool parsed = false;
+
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+        {
+            dt = dto.DateTime;
+            parsed = true;
+        }
+        else if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtParsed))
+        {
+            dt = dtParsed;
+            parsed = true;
+        }
+        else
+        {
+            dt = default;
+        }
+
+        if (parsed)
         {
             if (dt.TimeOfDay == TimeSpan.Zero)
             {
@@ -632,10 +651,10 @@ public static class StockBalancesEndpoints
             return new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
         }
 
-        return new DateTimeOffset(DateTime.SpecifyKind(DateTime.Today.AddDays(1).AddTicks(-1), DateTimeKind.Utc), TimeSpan.Zero);
+        return new DateTimeOffset(DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc), TimeSpan.Zero);
     }
 
-    private static DateTimeOffset ParseFilterOffset(string raw, bool isTill)
+    private static DateTimeOffset ParseFilterOffset(string? raw, bool isTill, string? fromRaw = null)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return isTill
@@ -643,11 +662,53 @@ public static class StockBalancesEndpoints
                 : new DateTimeOffset(new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.Zero);
 
         raw = raw.Replace(" ", "+").Trim();
-        if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        DateTime dt;
+        bool parsed = false;
+
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+        {
+            dt = dto.DateTime;
+            parsed = true;
+        }
+        else if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtParsed))
+        {
+            dt = dtParsed;
+            parsed = true;
+        }
+        else
+        {
+            dt = default;
+        }
+
+        if (parsed)
         {
             if (isTill && dt.TimeOfDay == TimeSpan.Zero)
             {
-                dt = dt.Date.AddDays(1).AddTicks(-1);
+                DateTime fDt = default;
+                bool fromParsed = false;
+                if (!string.IsNullOrWhiteSpace(fromRaw))
+                {
+                    var fClean = fromRaw.Replace(" ", "+").Trim();
+                    if (DateTimeOffset.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDto))
+                    {
+                        fDt = fDto.DateTime;
+                        fromParsed = true;
+                    }
+                    else if (DateTime.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDtParsed))
+                    {
+                        fDt = fDtParsed;
+                        fromParsed = true;
+                    }
+                }
+
+                if (fromParsed && dt.Date > fDt.Date)
+                {
+                    dt = dt.AddTicks(-1);
+                }
+                else
+                {
+                    dt = dt.Date.AddDays(1).AddTicks(-1);
+                }
             }
             return new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
         }

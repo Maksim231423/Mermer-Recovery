@@ -25,11 +25,14 @@
         <dxlc:LayoutItem Label="{Localize 'Stock Name'}">
           <dxe:TextEdit IsReadOnly="true" EditValue="{Binding Details.StockName, UpdateSourceTrigger=PropertyChanged}"/>
         </dxlc:LayoutItem>
-        <dxlc:LayoutItem Label="{Localize Quantity}">
-          <dxlc:LayoutGroup>
-            <dxe:SpinEdit x:Name="FirstFocus" MinValue="0"
+                <dxlc:LayoutItem Label="{Localize Quantity}">
+                    <dxlc:LayoutGroup>
+                        <dxe:SpinEdit x:Name="FirstFocus" MinValue="0"
+                          MaskType="Numeric"
+                          Mask="n2"
+                          MaskUseAsDisplayFormat="True"
                           EditValue="{Binding Details.Quantity, UpdateSourceTrigger=PropertyChanged}"/>
-            <dxg:LookUpEdit AutoPopulateColumns="false" DisplayMember="Name" ValueMember="Id"
+                        <dxg:LookUpEdit AutoPopulateColumns="false" DisplayMember="Name" ValueMember="Id"
                             EditValue="{Binding Details.UnitId, UpdateSourceTrigger=PropertyChanged}"
                             ItemsSource="{Binding Details.Units}">
               <dxe:PopupBaseEdit.PopupContentTemplate>

@@ -14,6 +14,8 @@ using Mermer.Data.Authorizers;
 using Mermer.Data.Storage;
 using Mermer.Mvvm.Services;
 using System.Threading.Tasks;
+using Mermer.Authorization.Services;
+using MvvmCross.Platform;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.CRM;
@@ -34,5 +36,14 @@ public class PartnerSlipsListViewModel : TransactionsListViewModel<PartnerSlip>
 
   public Reference<Office> Offices { get; }
 
-  protected override Task PreLoad() => Task.WhenAll(base.PreLoad(), this.Offices.Initialize());
+    protected override async Task PreLoad()
+    {
+        await Task.WhenAll(base.PreLoad(), this.Offices.Initialize());
+
+        ILoginService loginService = null;
+        try { loginService = Mvx.Resolve<ILoginService>(); } catch { }
+
+        this.Offices.Filter = o => !o.IsDisabled && AccountSecurityHelper.CanRead(loginService, o.Id);
+        this.Offices?.RaisePropertyChanged("List");
+    }
 }

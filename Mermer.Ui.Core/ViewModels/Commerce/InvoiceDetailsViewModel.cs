@@ -30,6 +30,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
 
 namespace Mermer.Ui.Core.ViewModels.Commerce;
 
@@ -148,6 +149,11 @@ public class InvoiceDetailsViewModel :
         set => SetProperty(ref _priceGroupNames, value);
     }
 
+    //// <summary>
+    /// Алиас для XAML и проверок (базовая логика вычисляется в TransactionDetailsViewModel через ITransactionAuthorizer)
+    /// </summary>
+    public bool CanEditDate => CanChangeDate;
+
     public void Prepare(InvoiceType parameter) => _newInvoiceType = parameter;
 
     protected override Task LoadFacetsAsync()
@@ -189,8 +195,23 @@ public class InvoiceDetailsViewModel :
             if (!string.IsNullOrEmpty(ItemId)) return;
 
             Details.InvoiceType = _newInvoiceType;
-            Details.OfficeId = AppSettings.DefaultOfficeId;
-            Details.DepositoryId = AppSettings.DefaultDepositoryId;
+
+            // Подставляем только филиал, склад и кассу с правом Operate
+            string defOffice = AppSettings.DefaultOfficeId;
+            Details.OfficeId = AccountSecurityHelper.CanOperate(LoginService, defOffice)
+                ? defOffice
+                : Offices?.List?.FirstOrDefault(o => !o.IsDisabled && AccountSecurityHelper.CanOperate(LoginService, o.Id))?.Id;
+
+            string defWh = AppSettings.DefaultWarehouseId;
+            Details.WarehouseId = AccountSecurityHelper.CanOperate(LoginService, defWh)
+                ? defWh
+                : Warehouses?.List?.FirstOrDefault(w => !w.IsDisabled && AccountSecurityHelper.CanOperate(LoginService, w.Id))?.Id;
+
+            string defDep = AppSettings.DefaultDepositoryId;
+            Details.DepositoryId = AccountSecurityHelper.CanOperate(LoginService, defDep)
+                ? defDep
+                : Depositories?.List?.FirstOrDefault(d => !d.IsDisabled && AccountSecurityHelper.CanOperate(LoginService, d.Id))?.Id;
+
             Details.StockPriceGroup = AppSettings.DefaultStockPriceGroup;
             Details.DueDate = DateTime.Now.AddDays(AppSettings.DefaultDueDateInDays).Date;
         }
@@ -245,6 +266,21 @@ public class InvoiceDetailsViewModel :
             var activeCurrencies = Currencies?.List?.Where(c => !c.IsDisabled).ToList();
             if (activeCurrencies != null && activeCurrencies.Any())
             {
+                var activeIds = activeCurrencies.Select(c => c.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+                // УДАЛЯЕМ удаленные/отключенные валюты из накладной:
+                if (Details.CurrencyConvertions != null)
+                {
+                    for (int i = Details.CurrencyConvertions.Count - 1; i >= 0; i--)
+                    {
+                        var conv = Details.CurrencyConvertions[i];
+                        if (string.IsNullOrEmpty(conv.CurrencyId) || !activeIds.Contains(conv.CurrencyId))
+                        {
+                            Details.CurrencyConvertions.RemoveAt(i);
+                        }
+                    }
+                }
+
                 var docDate = Details.Date != default ? Details.Date.Date : DateTime.Today;
 
                 foreach (var currency in activeCurrencies)
@@ -307,13 +343,14 @@ public class InvoiceDetailsViewModel :
             RaisePropertyChanged(() => PartnerBalanceResult);
             RaisePropertyChanged(() => CanCreateAggregatedStockOrder);
             RaisePropertyChanged(() => CanShowNewPrices);
+            RaisePropertyChanged(() => CanEditDate);
 
             StockSearcher.PriceGroup = Details.StockPriceGroup;
             StockSearcher.ShowLastPurchasePrice = AppSettings.ShowLastPurchasePriceOnSearch;
             StockSearcher.WarehouseId = Details.WarehouseId;
 
             Partners.Filter = x => !x.IsDisabled || x.Id == Details?.PartnerId;
-            Offices.Filter = x => !x.IsDisabled || x.Id == Details?.OfficeId;
+            Offices.Filter = x => !x.IsDisabled && (AccountSecurityHelper.CanOperate(LoginService, x.Id) || (!string.IsNullOrEmpty(ItemId) && x.Id == Details?.OfficeId && AccountSecurityHelper.CanRead(LoginService, x.Id)));
 
             UpdateFacilityFilters();
 
@@ -380,6 +417,12 @@ public class InvoiceDetailsViewModel :
             if (x.IsDisabled && !string.Equals(x.Id, Details?.WarehouseId, StringComparison.OrdinalIgnoreCase))
                 return false;
 
+            bool hasAccess = AccountSecurityHelper.CanOperate(LoginService, x.Id) ||
+                             (!string.IsNullOrEmpty(ItemId) && string.Equals(x.Id, Details?.WarehouseId, StringComparison.OrdinalIgnoreCase) && AccountSecurityHelper.CanRead(LoginService, x.Id));
+
+            if (!hasAccess)
+                return false;
+
             if (string.IsNullOrWhiteSpace(Details?.OfficeId))
                 return true;
 
@@ -394,6 +437,12 @@ public class InvoiceDetailsViewModel :
             if (x.IsDisabled && !string.Equals(x.Id, Details?.DepositoryId, StringComparison.OrdinalIgnoreCase))
                 return false;
 
+            bool hasAccess = AccountSecurityHelper.CanOperate(LoginService, x.Id) ||
+                             (!string.IsNullOrEmpty(ItemId) && string.Equals(x.Id, Details?.DepositoryId, StringComparison.OrdinalIgnoreCase) && AccountSecurityHelper.CanRead(LoginService, x.Id));
+
+            if (!hasAccess)
+                return false;
+
             if (string.IsNullOrWhiteSpace(Details?.OfficeId))
                 return true;
 
@@ -405,6 +454,7 @@ public class InvoiceDetailsViewModel :
 
         Warehouses?.RaisePropertyChanged("List");
         Depositories?.RaisePropertyChanged("List");
+        Offices?.RaisePropertyChanged("List");
     }
 
     private void UpdatePartnerBalance()
@@ -464,9 +514,15 @@ public class InvoiceDetailsViewModel :
     {
         try
         {
+            // === 1. ПРОВЕРКА ОБЯЗАТЕЛЬНЫХ ПОЛЕЙ И ПРАВ НА ОБЪЕКТЫ (OPERATE) ===
             if (string.IsNullOrWhiteSpace(Details.OfficeId) || Details.OfficeId == Guid.Empty.ToString())
             {
                 throw new Exception("Office is not selected! Please select an office.");
+            }
+
+            if (!AccountSecurityHelper.CanOperate(LoginService, Details.OfficeId))
+            {
+                throw new Exception("Access Denied: You do not have permission to operate with the selected office.");
             }
 
             if (string.IsNullOrWhiteSpace(Details.WarehouseId) || Details.WarehouseId == Guid.Empty.ToString())
@@ -474,11 +530,22 @@ public class InvoiceDetailsViewModel :
                 throw new Exception("Warehouse is not selected! Please select a warehouse.");
             }
 
+            if (!AccountSecurityHelper.CanOperate(LoginService, Details.WarehouseId))
+            {
+                throw new Exception("Access Denied: You do not have permission to operate with the selected warehouse.");
+            }
+
             if (string.IsNullOrWhiteSpace(Details.DepositoryId) || Details.DepositoryId == Guid.Empty.ToString())
             {
                 throw new Exception("Depository/Account is not selected! Please select a depository.");
             }
 
+            if (!AccountSecurityHelper.CanOperate(LoginService, Details.DepositoryId))
+            {
+                throw new Exception("Access Denied: You do not have permission to operate with the selected depository.");
+            }
+
+            // === 2. ПРОВЕРКА КЛИЕНТА ПРИ ПРОДАЖЕ В ДОЛГ ===
             if (string.IsNullOrWhiteSpace(Details.PartnerId) || Details.PartnerId == Guid.Empty.ToString())
             {
                 Details.PartnerId = null;
@@ -489,11 +556,13 @@ public class InvoiceDetailsViewModel :
                 }
             }
 
+            // === 3. ПРОВЕРКА ПОЛНОТЫ ОПЛАТЫ ЧЕКА ===
             if (Details.DisplayLeftTotal > 0 && !Details.DebitCreditLeftAmount)
             {
                 throw new Exception("Payment has not been fully received! Please enter the payment amount or check the 'Debit/Credit Left Amount' box.");
             }
 
+            // === 4. ПРОВЕРКА КРЕДИТНОГО ЛИМИТА ПАРТНЕРА ===
             if (!string.IsNullOrEmpty(Details.PartnerId))
             {
                 if (Details.IsDebitCredit)
@@ -520,8 +589,10 @@ public class InvoiceDetailsViewModel :
             return false;
         }
 
+        // Вызов базового сохранения (валидация валюты и отправка в API)
         if (!await base.OnSaveAsync()) return false;
 
+        // Печать чека с балансом после успешного сохранения
         decimal balance = PartnerBalanceToDate?.Balance ?? 0M;
         await _printingService.PrintInvoice(Details, balance);
         return true;
@@ -567,12 +638,10 @@ public class InvoiceDetailsViewModel :
                 Details.Discounts.Clear();
                 if (result.DiscountsTotal > 0M)
                 {
-                    var currencyConvertion = Details.CurrencyConverter(Details.DisplayCurrencyId);
-                    decimal baseDiscountAmount = result.DiscountsTotal * currencyConvertion.Multiplier / currencyConvertion.Divider;
-
+                    // Записываем сумму напрямую без деления на курс
                     Details.Discounts.Add(new InvoiceDiscount
                     {
-                        Amount = baseDiscountAmount,
+                        Amount = result.DiscountsTotal,
                         Type = InvoiceDiscountType.Flat
                     });
                 }

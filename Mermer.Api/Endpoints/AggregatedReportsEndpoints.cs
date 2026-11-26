@@ -22,18 +22,38 @@ public static class AggregatedReportsEndpoints
 
         group.MapGet("/", async (HttpRequest req, MermerDbContext db, CancellationToken ct) =>
         {
-            DateTime dateFrom = DateTime.SpecifyKind(DateTime.Now.AddMonths(-1), DateTimeKind.Utc);
-            DateTime dateTill = DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+            // По умолчанию - за последний месяц до конца сегодняшнего дня
+            DateTime dateFrom = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddMonths(-1), DateTimeKind.Utc);
+            DateTime dateTill = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(1), DateTimeKind.Utc);
 
             string? fromStr = req.Query["dateFrom"].FirstOrDefault();
-            if (!string.IsNullOrEmpty(fromStr) && DateTime.TryParse(fromStr.Replace(" ", "+"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var pf))
-                dateFrom = DateTime.SpecifyKind(pf, DateTimeKind.Utc);
+            if (!string.IsNullOrEmpty(fromStr))
+            {
+                var clean = fromStr.Replace(" ", "+");
+                // DateTimeOffset парсит строку, а .DateTime берет точные настенные часы без часового сдвига
+                if (DateTimeOffset.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtoF))
+                    dateFrom = DateTime.SpecifyKind(dtoF.DateTime, DateTimeKind.Utc);
+                else if (DateTime.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var pf))
+                    dateFrom = DateTime.SpecifyKind(pf, DateTimeKind.Utc);
+            }
 
             string? tillStr = req.Query["dateTill"].FirstOrDefault();
-            if (!string.IsNullOrEmpty(tillStr) && DateTime.TryParse(tillStr.Replace(" ", "+"), CultureInfo.InvariantCulture, DateTimeStyles.None, out var pt))
+            if (!string.IsNullOrEmpty(tillStr))
             {
-                if (pt.TimeOfDay == TimeSpan.Zero) pt = pt.Date.AddDays(1).AddTicks(-1);
-                dateTill = DateTime.SpecifyKind(pt, DateTimeKind.Utc);
+                var clean = tillStr.Replace(" ", "+");
+                DateTime dt;
+                if (DateTimeOffset.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtoT))
+                    dt = dtoT.DateTime;
+                else if (DateTime.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var pt))
+                    dt = pt;
+                else
+                    dt = dateTill;
+
+                // Если передана дата без времени (00:00:00), берем начало следующего дня (в SQL условие date < @till)
+                if (dt.TimeOfDay == TimeSpan.Zero)
+                    dt = dt.Date.AddDays(1);
+
+                dateTill = DateTime.SpecifyKind(dt, DateTimeKind.Utc);
             }
 
             var officeIds = req.Query["officeId"]

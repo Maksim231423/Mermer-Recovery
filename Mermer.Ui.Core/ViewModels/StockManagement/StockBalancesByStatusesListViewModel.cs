@@ -20,6 +20,8 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Services;
+using MvvmCross.Platform;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.StockManagement;
@@ -35,7 +37,7 @@ public class StockBalancesByStatusesListViewModel : ListViewModelBaseWithFilter<
     private string _displayCurrencyId;
     private bool _loaded;
     private IEnumerable<StockBalanceWithData> _balances = Enumerable.Empty<StockBalanceWithData>();
-
+    private readonly ILoginService _loginService;
     public StockBalancesByStatusesListViewModel(
         IMvxMessenger messenger,
         IConfigurator configurator,
@@ -53,6 +55,8 @@ public class StockBalancesByStatusesListViewModel : ListViewModelBaseWithFilter<
         _messageToken = messenger.Subscribe<DocumentModified<StockBalance>>(async m => await this.ReloadDataAsync(), MvxReference.Strong);
         Currencies = currencies;
         Warehouses = warehouses;
+
+        try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
 
         Filters = new[]
         {
@@ -129,12 +133,17 @@ public class StockBalancesByStatusesListViewModel : ListViewModelBaseWithFilter<
     {
         get
         {
+            var allowedWarehouses = this.Warehouses?.List?
+                .Where(w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id))
+                .Select(w => w.Id)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase) ?? new HashSet<string>();
+
             if (this.SelectedWarehouseIds == null || this.SelectedWarehouseIds.Count == 0)
-                return Array.Empty<string>();
+                return allowedWarehouses.ToArray();
 
             return this.SelectedWarehouseIds
                 .Select(x => x?.ToString())
-                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Where(x => !string.IsNullOrWhiteSpace(x) && allowedWarehouses.Contains(x))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
@@ -179,18 +188,31 @@ public class StockBalancesByStatusesListViewModel : ListViewModelBaseWithFilter<
 
     protected override async Task PreLoad()
     {
+        if (this.Warehouses != null)
+        {
+            this.Warehouses.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id);
+        }
+
         if (!_loaded)
         {
             await Task.WhenAll(Currencies.Initialize(), Warehouses.Initialize());
 
-            AppSettings configAsync = await _configurator.GetConfigAsync<AppSettings>();
-            if (!string.IsNullOrEmpty(configAsync?.DefaultWarehouseId))
+            if (this.Warehouses != null)
             {
-                this._selectedWarehouseIds = new List<object> { configAsync.DefaultWarehouseId };
+                this.Warehouses.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id);
+                this.Warehouses.RaisePropertyChanged("List");
+            }
+
+            AppSettings configAsync = await _configurator.GetConfigAsync<AppSettings>();
+            string defWh = configAsync?.DefaultWarehouseId;
+            if (!string.IsNullOrEmpty(defWh) && AccountSecurityHelper.CanRead(this._loginService, defWh))
+            {
+                this._selectedWarehouseIds = new List<object> { defWh };
             }
             else
             {
-                this._selectedWarehouseIds = new List<object>();
+                var firstAllowed = this.Warehouses?.List?.FirstOrDefault(w => AccountSecurityHelper.CanRead(this._loginService, w.Id));
+                this._selectedWarehouseIds = firstAllowed != null ? new List<object> { firstAllowed.Id } : new List<object>();
             }
 
             var defCurr = Currencies.List.FirstOrDefault(x => x.IsDefault)
@@ -207,7 +229,19 @@ public class StockBalancesByStatusesListViewModel : ListViewModelBaseWithFilter<
 
     private async Task PreLoadBalances()
     {
-        string[] whFilter = this.WarehouseIds.Length > 0 ? this.WarehouseIds : null;
+        string[] whFilter = this.WarehouseIds;
+        if (whFilter == null || whFilter.Length == 0)
+        {
+            whFilter = this.Warehouses?.List?
+                .Where(w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id))
+                .Select(w => w.Id)
+                .ToArray() ?? Array.Empty<string>();
+        }
+
+        if (whFilter.Length == 0)
+        {
+            whFilter = new[] { Guid.Empty.ToString() };
+        }
 
         var stocks = await _stocksRepository.GetAsync();
         var balancesList = await _balancesRepository.GetAsync(null, DateTime.UtcNow, whFilter);

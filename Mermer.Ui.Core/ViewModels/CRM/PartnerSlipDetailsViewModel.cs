@@ -32,6 +32,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.CRM;
@@ -130,7 +131,18 @@ public class PartnerSlipDetailsViewModel :
         {
             Details.SlipType = _newSlipType;
             AppSettings configAsync = await _configurator.GetConfigAsync<AppSettings>();
-            Details.OfficeId = configAsync.DefaultOfficeId;
+            string defOffice = configAsync.DefaultOfficeId;
+
+            // Подставляем только разрешенный для операций офис
+            if (AccountSecurityHelper.CanOperate(LoginService, defOffice))
+            {
+                Details.OfficeId = defOffice;
+            }
+            else
+            {
+                var firstAllowed = Offices?.List?.FirstOrDefault(o => !o.IsDisabled && AccountSecurityHelper.CanOperate(LoginService, o.Id));
+                Details.OfficeId = firstAllowed?.Id;
+            }
         }
 
         if (Details.Lines == null)
@@ -144,7 +156,10 @@ public class PartnerSlipDetailsViewModel :
         if (Details.CurrencyConvertions == null)
             Details.CurrencyConvertions = new ObservableCollection<CurrencyConvertion>();
 
-        Offices.Filter = x => !x.IsDisabled || x.Id == Details?.OfficeId;
+        // Фильтруем офисы: только те, где разрешены операции (или открытый документ с правом Read)
+        Offices.Filter = x => !x.IsDisabled && (AccountSecurityHelper.CanOperate(LoginService, x.Id) ||
+                              (!string.IsNullOrEmpty(ItemId) && x.Id == Details?.OfficeId && AccountSecurityHelper.CanRead(LoginService, x.Id)));
+        Offices?.RaisePropertyChanged("List");
 
         IEnumerable<string> usedPartnerIds = Details.Lines.Select(x => x.PartnerId).Distinct();
         Partners.Filter = x => !x.IsDisabled || usedPartnerIds.Contains(x.Id);
@@ -316,6 +331,11 @@ public class PartnerSlipDetailsViewModel :
             if (string.IsNullOrEmpty(Details.OfficeId))
             {
                 throw new Exception(this["Field '{0}' is required", this["Office"]]);
+            }
+
+            if (!AccountSecurityHelper.CanOperate(LoginService, Details.OfficeId))
+            {
+                throw new Exception("Access Denied: You do not have permission to operate with the selected office.");
             }
 
             if (Details.Lines == null || !Details.Lines.Any())

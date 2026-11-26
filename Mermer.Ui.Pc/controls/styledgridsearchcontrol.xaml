@@ -9,5 +9,6 @@
                        xmlns:themes="http://schemas.devexpress.com/winfx/2008/xaml/editors/themekeys"
                        Margin="20" VerticalAlignment="Top" HorizontalAlignment="left"
                        hlp:ShortcutExtender.FocusShortcut="F3"
+                       ShowMRUButton="False"
                        IsEnabled="{Binding IsBusy, Converter={dxmvvm:BooleanNegationConverter}}"
                        Style="{DynamicResource {themes:SearchControlThemeKey ThemeName=HybridApp, ResourceKey=StandaloneStyle}}"/>

@@ -224,4 +224,24 @@
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
   </ItemGroup>
+
+  <Target Name="BuildAndCopyUpdater" BeforeTargets="Build">
+    <!-- 1. Принудительно собираем проект Mermer.Updater перед сборкой клиента -->
+    <MSBuild Projects="$(MSBuildProjectDirectory)\..\Mermer.Updater\Mermer.Updater.csproj"
+             Properties="Configuration=$(Configuration);Platform=AnyCPU" />
+
+    <PropertyGroup>
+      <UpdaterOutputDir>$(MSBuildProjectDirectory)\..\Mermer.Updater\bin\$(Configuration)\net8.0</UpdaterOutputDir>
+      <UpdaterExePath>$(UpdaterOutputDir)\Mermer.Updater.exe</UpdaterExePath>
+    </PropertyGroup>
+
+    <!-- 2. Копируем Mermer.Updater.exe и сопутствующие файлы рантайма в папку клиента -->
+    <ItemGroup>
+      <UpdaterFiles Include="$(UpdaterOutputDir)\Mermer.Updater.*" />
+    </ItemGroup>
+
+    <Copy SourceFiles="@(UpdaterFiles)"
+          DestinationFolder="$(TargetDir)"
+          SkipUnchangedFiles="false" />
+  </Target>
 </Project>

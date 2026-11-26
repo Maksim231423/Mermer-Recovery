@@ -20,6 +20,10 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
+using Mermer.Authorization.Services;
+using Mermer.Enterprise.Models;
+using System.Reflection;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Common;
@@ -182,7 +186,67 @@ public abstract class TransactionsListViewModel<T> : ListViewModel<T> where T : 
     this.Filters = (IEnumerable<ListFilter>) listFilterArray;
   }
 
-  protected override Task PreLoad()
+
+    protected ILoginService GetLoginService()
+    {
+        var type = this.GetType();
+        var prop = type.GetProperty("LoginService", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (prop?.GetValue(this) is ILoginService lsProp) return lsProp;
+
+        var field = type.GetField("_loginService", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+        if (field?.GetValue(this) is ILoginService lsField) return lsField;
+
+        try
+        {
+            return MvvmCross.Platform.Mvx.Resolve<ILoginService>();
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    protected virtual IEnumerable<T> ApplySecurityFilter(IEnumerable<T> items)
+    {
+        if (items == null) return items;
+        var loginService = GetLoginService();
+        if (loginService?.Session == null || loginService.Session.IsAdmin || loginService.Session.Accounts == null)
+            return items;
+
+        return items.Where(x => AccountSecurityHelper.CanReadTransaction(loginService, x)).ToList();
+    }
+
+    protected override async Task PostLoad()
+    {
+        await base.PostLoad();
+
+        var loginService = GetLoginService();
+        if (loginService?.Session != null && !loginService.Session.IsAdmin && loginService.Session.Accounts != null)
+        {
+            var whProp = this.GetType().GetProperty("Warehouses");
+            if (whProp?.GetValue(this) is Reference<Warehouse> whRef)
+            {
+                whRef.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(loginService, w.Id);
+                whRef.RaisePropertyChanged("List");
+            }
+
+            var depProp = this.GetType().GetProperty("Depositories");
+            if (depProp?.GetValue(this) is Reference<Depository> depRef)
+            {
+                depRef.Filter = d => !d.IsDisabled && AccountSecurityHelper.CanRead(loginService, d.Id);
+                depRef.RaisePropertyChanged("List");
+            }
+
+            var offProp = this.GetType().GetProperty("Offices");
+            if (offProp?.GetValue(this) is Reference<Office> offRef)
+            {
+                offRef.Filter = o => !o.IsDisabled && AccountSecurityHelper.CanRead(loginService, o.Id);
+                offRef.RaisePropertyChanged("List");
+            }
+        }
+    }
+
+    protected override Task PreLoad()
   {
     return Task.WhenAll(this.Filters.Select<ListFilter, Task>((Func<ListFilter, Task>) (x => x.Initialize())));
   }
@@ -199,54 +263,67 @@ public abstract class TransactionsListViewModel<T> : ListViewModel<T> where T : 
     return this.SelectedFilter == null ? Task.CompletedTask : this.LoadByFilterAsync(this.SelectedFilter, false);
   }
 
-  protected virtual async Task LoadByFilterAsync(ListFilter filter, bool setBusiness = true)
-  {
-    TransactionsListViewModel<T> transactionsListViewModel = this;
-    if (setBusiness)
-      transactionsListViewModel.IsBusy = true;
-    try
+    protected virtual async Task LoadByFilterAsync(ListFilter filter, bool setBusiness = true)
     {
-      if (filter is ListFilterByDate listFilterByDate)
-      {
-        transactionsListViewModel.DateFilterFrom = listFilterByDate.From;
-        transactionsListViewModel.DateFilterTill = listFilterByDate.Till;
-        IEnumerable<T> filteredListByDateAsync = await transactionsListViewModel.GetFilteredListByDateAsync(transactionsListViewModel.DateFilterFrom, transactionsListViewModel.DateFilterTillInclusive);
-        transactionsListViewModel.List = filteredListByDateAsync;
-      }
-      else
-      {
-        IEnumerable<T> filteredListAsync = await transactionsListViewModel.GetFilteredListAsync(filter);
-        transactionsListViewModel.List = filteredListAsync;
-      }
-      transactionsListViewModel.SubCaption = filter.Title;
+        if (setBusiness)
+            this.IsBusy = true;
+        try
+        {
+            if (filter is ListFilterByDate listFilterByDate)
+            {
+                this.DateFilterFrom = listFilterByDate.From;
+                this.DateFilterTill = listFilterByDate.Till;
+                IEnumerable<T> filteredListByDateAsync = await this.GetFilteredListByDateAsync(this.DateFilterFrom, this.DateFilterTillInclusive);
+                this.List = this.ApplySecurityFilter(filteredListByDateAsync);
+            }
+            else
+            {
+                IEnumerable<T> filteredListAsync = await this.GetFilteredListAsync(filter);
+                this.List = this.ApplySecurityFilter(filteredListAsync);
+            }
+            this.SubCaption = filter.Title;
+        }
+        catch (Exception ex)
+        {
+            this.UserInteractionService.ShowExceptionMessage(ex);
+        }
+        if (!setBusiness)
+            return;
+        this.IsBusy = false;
     }
-    catch (Exception ex)
-    {
-      transactionsListViewModel.UserInteractionService.ShowExceptionMessage(ex);
-    }
-    if (!setBusiness)
-      return;
-    transactionsListViewModel.IsBusy = false;
-  }
 
-  protected virtual Task<int> CountByFilterAsync(ListFilter filter)
+    protected virtual Task<int> CountByFilterAsync(ListFilter filter)
   {
     if (filter == null)
       return Task.FromResult<int>(0);
     return filter is ListFilterByDate listFilterByDate ? this.CountFilteredListByDateAsync(listFilterByDate.From, listFilterByDate.Till.AddDays(1.0)) : this.CountFilteredListAsync(filter);
   }
 
-  protected virtual Task<int> CountFilteredListAsync(ListFilter filter)
-  {
-    return this.Repository.CountAsync();
-  }
+    protected virtual async Task<int> CountFilteredListAsync(ListFilter filter)
+    {
+        var loginService = GetLoginService();
+        if (loginService?.Session == null || loginService.Session.IsAdmin || loginService.Session.Accounts == null)
+        {
+            return await this.Repository.CountAsync();
+        }
 
-  protected virtual Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
-  {
-    return this.Repository.CountAsync((Expression<Func<T, bool>>) (x => x.Date >= from && x.Date < till));
-  }
+        var items = await this.GetFilteredListAsync(filter);
+        return this.ApplySecurityFilter(items)?.Count() ?? 0;
+    }
 
-  protected virtual Task<IEnumerable<T>> GetFilteredListAsync(ListFilter filter)
+    protected virtual async Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
+    {
+        var loginService = GetLoginService();
+        if (loginService?.Session == null || loginService.Session.IsAdmin || loginService.Session.Accounts == null)
+        {
+            return await this.Repository.CountAsync((Expression<Func<T, bool>>)(x => x.Date >= from && x.Date < till));
+        }
+
+        var items = await this.GetFilteredListByDateAsync(from, till);
+        return this.ApplySecurityFilter(items)?.Count() ?? 0;
+    }
+
+    protected virtual Task<IEnumerable<T>> GetFilteredListAsync(ListFilter filter)
   {
     return this.Repository.GetAsync();
   }

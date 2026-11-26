@@ -16,6 +16,8 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Services;
+using MvvmCross.Platform;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.FundsManagement;
@@ -25,6 +27,7 @@ public class FundsBalancesListViewModel :
 {
     private readonly IConfigurator _configurator;
     private readonly IFundsBalancesRepository _repository;
+    private readonly ILoginService _loginService;
     private string _depositoryId;
     private bool _loaded;
     private string _currencyId;
@@ -56,6 +59,7 @@ public class FundsBalancesListViewModel :
         this._repository = repository;
         this.Depositories = depositories;
         this.Currencies = currencies;
+        try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
 
         // Фильтруем удаленные валюты сразу при создании ViewModel
         if (this.Currencies != null)
@@ -69,35 +73,90 @@ public class FundsBalancesListViewModel :
         get => this._depositoryId;
         set
         {
-            if (!this.SetProperty<string>(ref this._depositoryId, value, nameof(DepositoryId)) || this.IsBusy)
-                return;
-            this.Initialize();
+            if (this._depositoryId == value) return;
+
+            this._depositoryId = value;
+            this.RaisePropertyChanged(nameof(DepositoryId));
+            this.RaisePropertyChanged(nameof(DepositoryIds));
+
+            if (this._loaded && !this.IsBusy)
+            {
+                this.InvokeOnMainThread(async () =>
+                {
+                    if (this.SelectedFilter != null)
+                    {
+                        await this.LoadByFilterAsync(this.SelectedFilter, false);
+                    }
+                    else
+                    {
+                        await this.LoadByDateAsync(false);
+                    }
+
+                    if (this.Filters != null)
+                    {
+                        await Task.WhenAll(this.Filters.Select(f => f.Initialize()));
+                    }
+                });
+            }
         }
     }
+
+    public string[] DepositoryIds
+    {
+        get
+        {
+            // Если поле очищено (All Depositories) — берем все разрешенные кассы
+            if (string.IsNullOrEmpty(this._depositoryId))
+            {
+                return this.Depositories?.List?
+                    .Where(d => AccountSecurityHelper.CanRead(this._loginService, d.Id))
+                    .Select(d => d.Id)
+                    .ToArray() ?? Array.Empty<string>();
+            }
+
+            // Если выбрана конкретная касса
+            if (AccountSecurityHelper.CanRead(this._loginService, this._depositoryId))
+            {
+                return new[] { this._depositoryId };
+            }
+
+            return new[] { "__NO_ACCESS__" };
+        }
+    }
+
+
 
     public Reference<Depository> Depositories { get; }
 
     protected override async Task PreLoad()
     {
-        // Гарантируем фильтрацию активных валют перед загрузкой
         if (this.Currencies != null)
         {
             this.Currencies.Filter = c => !c.IsDisabled;
         }
 
-        if (!this._loaded && string.IsNullOrEmpty(this.DepositoryId))
-            this.DepositoryId = (await this._configurator.GetConfigAsync<AppSettings>()).DefaultDepositoryId;
+        if (this.Depositories != null)
+        {
+            this.Depositories.Filter = d => !d.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, d.Id);
+        }
 
-        this._loaded = true;
-
+        // 1. Сначала загружаем справочники касс и валют
         await Task.WhenAll(
-            base.PreLoad(),
             this.Depositories.Initialize(),
             this.Currencies.Initialize()
         );
 
-        // ИСПРАВЛЕНО: Валюта по умолчанию НЕ устанавливается (всегда null),
-        // даже если в настройках программы задан DefaultCurrencyId.
+        // 2. И только когда список касс готов — запускаем инициализацию плиток фильтров
+        await base.PreLoad();
+
+        if (!this._loaded)
+        {
+            this._depositoryId = null;
+            this.RaisePropertyChanged(nameof(DepositoryId));
+            this.RaisePropertyChanged(nameof(DepositoryIds));
+            this._loaded = true;
+        }
+
         this.CurrencyId = null;
     }
 
@@ -129,20 +188,60 @@ public class FundsBalancesListViewModel :
 
     protected override async Task<IEnumerable<FundsBalanceByTypeWithBalance>> GetFilteredListByDateAsync(DateTime from, DateTime till)
     {
-        var result = await this._repository.GetByTypeAsync(this.DepositoryId, new DateTime?(from), new DateTime?(till));
+        var targetIds = this.DepositoryIds;
+        if (targetIds == null || targetIds.Length == 0 || (targetIds.Length == 1 && targetIds[0] == "__NO_ACCESS__"))
+            return Enumerable.Empty<FundsBalanceByTypeWithBalance>();
+
+        string targetDepId = targetIds.Length == 1 ? targetIds[0] : null;
+
+        var result = await this._repository.GetByTypeAsync(targetDepId, new DateTime?(from), new DateTime?(till));
+        if (result == null) return Enumerable.Empty<FundsBalanceByTypeWithBalance>();
+
+        var allowedSet = targetIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Оставляем только DepositoryId
+        result = result.Where(x =>
+            allowedSet.Contains(x.DepositoryId) &&
+            AccountSecurityHelper.CanRead(this._loginService, x.DepositoryId)
+        ).ToList();
+
         return ApplyCustomCurrencyRate(result);
     }
 
     protected override async Task<IEnumerable<FundsBalanceByTypeWithBalance>> GetFilteredListAsync(ListFilter filter)
     {
-        var result = await this._repository.GetByTypeAsync(this.DepositoryId, new DateTime?(), new DateTime?());
+        var targetIds = this.DepositoryIds;
+        if (targetIds == null || targetIds.Length == 0 || (targetIds.Length == 1 && targetIds[0] == "__NO_ACCESS__"))
+            return Enumerable.Empty<FundsBalanceByTypeWithBalance>();
+
+        string targetDepId = targetIds.Length == 1 ? targetIds[0] : null;
+
+        DateTime? from = null;
+        DateTime? till = null;
+
+        if (filter is ListFilterByDate filterByDate)
+        {
+            from = filterByDate.From;
+            till = filterByDate.Till.AddDays(1.0);
+        }
+
+        var result = await this._repository.GetByTypeAsync(targetDepId, from, till);
+        if (result == null) return Enumerable.Empty<FundsBalanceByTypeWithBalance>();
+
+        var allowedSet = targetIds.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        // Оставляем только DepositoryId
+        result = result.Where(x =>
+            allowedSet.Contains(x.DepositoryId) &&
+            AccountSecurityHelper.CanRead(this._loginService, x.DepositoryId)
+        ).ToList();
+
         return ApplyCustomCurrencyRate(result);
     }
 
     protected override async Task<IEnumerable<FundsBalanceByTypeWithBalance>> GetListAsync(params Expression<Func<FundsBalanceByTypeWithBalance, bool>>[] predicates)
     {
-        var result = await this._repository.GetByTypeAsync(this.DepositoryId, null, null);
-        return ApplyCustomCurrencyRate(result);
+        return await this.GetFilteredListByDateAsync(this.DateFilterFrom, this.DateFilterTillInclusive);
     }
 
     public ICommand SelectOrViewDetailsCommand
@@ -178,10 +277,38 @@ public class FundsBalancesListViewModel :
     {
         return this.NavigationService.Navigate<FundsActionsListViewModel, FundsActionsFilter>(new FundsActionsFilter()
         {
-            DepositoryIds = new string[1] { this.DepositoryId },
+            DepositoryIds = this.DepositoryIds,
             DateFrom = this.DateFilterFrom,
             DateTill = this.DateFilterTill
         });
+    }
+
+    protected virtual async Task LoadByFilterAsync(ListFilter filter, bool setBusy = true)
+    {
+        if (setBusy) this.IsBusy = true;
+        try
+        {
+            if (filter is ListFilterByDate listFilterByDate)
+            {
+                this.DateFilterFrom = listFilterByDate.From;
+                this.DateFilterTill = listFilterByDate.Till;
+                this.List = await this.GetFilteredListByDateAsync(this.DateFilterFrom, this.DateFilterTillInclusive);
+            }
+            else
+            {
+                this.List = await this.GetFilteredListAsync(filter);
+            }
+
+            this.SubCaption = filter.Title;
+        }
+        catch (Exception ex)
+        {
+            this.UserInteractionService?.ShowExceptionMessage(ex);
+        }
+        finally
+        {
+            if (setBusy) this.IsBusy = false;
+        }
     }
 
     protected override Expression<Func<FundsBalanceByTypeWithBalance, bool>> GetDateFilter(
@@ -193,22 +320,19 @@ public class FundsBalancesListViewModel :
 
     protected override async Task<int> CountListAsync(params Expression<Func<FundsBalanceByTypeWithBalance, bool>>[] predicates)
     {
-        var depId = string.IsNullOrEmpty(this.DepositoryId) ? null : this.DepositoryId;
-        var result = await this._repository.GetByTypeAsync(depId, null, null);
-        return result != null ? result.Count() : 0;
+        var items = await this.GetListAsync(predicates);
+        return items?.Count() ?? 0;
     }
 
     protected override async Task<int> CountFilteredListAsync(ListFilter filter)
     {
-        var depId = string.IsNullOrEmpty(this.DepositoryId) ? null : this.DepositoryId;
-        var result = await this._repository.GetByTypeAsync(depId, null, null);
-        return result != null ? result.Count() : 0;
+        var items = await this.GetFilteredListAsync(filter);
+        return items?.Count() ?? 0;
     }
 
     protected override async Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
     {
-        var depId = string.IsNullOrEmpty(this.DepositoryId) ? null : this.DepositoryId;
-        var result = await this._repository.GetByTypeAsync(depId, from, till);
-        return result != null ? result.Count() : 0;
+        var items = await this.GetFilteredListByDateAsync(from, till);
+        return items?.Count() ?? 0;
     }
 }

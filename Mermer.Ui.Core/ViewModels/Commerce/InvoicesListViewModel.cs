@@ -21,6 +21,10 @@ using System.Collections.Generic;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using System.Linq;
+using Mermer.Authorization.Enums;
+using Mermer.Authorization.Services;
+
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Commerce;
@@ -29,6 +33,7 @@ public class InvoicesListViewModel : ListViewModelBaseWithFilterDate<InvoiceInfo
 {
   private readonly IInvoicesRepository _repository;
   private readonly IListAuthorizer<Invoice> _authorizer;
+    private readonly ILoginService _loginService;
 
     public InvoicesListViewModel(
           IMvxMessenger messenger,
@@ -39,17 +44,18 @@ public class InvoicesListViewModel : ListViewModelBaseWithFilterDate<InvoiceInfo
           IInvoicesRepository repository,
           IListAuthorizer<Invoice> authorizer,
           IMvxNavigationService navigationService,
-          IUserInteractionService userInteractionService)
+          IUserInteractionService userInteractionService,
+          ILoginService loginService)
           : base(messenger, navigationService, userInteractionService)
     {
         this._repository = repository;
         this._authorizer = authorizer;
+        this._loginService = loginService;
         this.Offices = offices;
         this.Partners = partners;
         this.Warehouses = warehouses;
         this.Depositories = depositories;
 
-        // Исправлено: передаем транзакции накладных, а не переоценку
         this.Types = new LocalizedTransactionTypes("Invoices");
     }
 
@@ -67,7 +73,6 @@ public class InvoicesListViewModel : ListViewModelBaseWithFilterDate<InvoiceInfo
 
     protected override Task PreLoad()
     {
-        // Не блокируем UI: инициализация тяжелых справочников уходит в фон
         _ = Task.Run(async () =>
         {
             try
@@ -77,39 +82,67 @@ public class InvoicesListViewModel : ListViewModelBaseWithFilterDate<InvoiceInfo
                     this.Warehouses.Initialize(),
                     this.Depositories.Initialize(),
                     this.Partners.Initialize());
+
+                InvokeOnMainThread(() =>
+                {
+                    this.Warehouses.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id);
+                    this.Depositories.Filter = d => !d.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, d.Id);
+                    this.Offices.Filter = o => !o.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, o.Id);
+
+                    this.Warehouses.RaisePropertyChanged("List");
+                    this.Depositories.RaisePropertyChanged("List");
+                    this.Offices.RaisePropertyChanged("List");
+                });
             }
             catch
             {
-                // Игнорируем фоновые ошибки инициализации справочников
             }
         });
 
         return base.PreLoad();
     }
 
-    protected override Task<int> CountFilteredListAsync(ListFilter filter)
-  {
-    return this._repository.CountInfoAsync(DateTime.MinValue, DateTime.MaxValue);
-  }
+    private IEnumerable<InvoiceInfo> ApplySecurityFilter(IEnumerable<InvoiceInfo> items)
+    {
+        if (items == null) return Enumerable.Empty<InvoiceInfo>();
+        if (this._loginService?.Session == null || this._loginService.Session.IsAdmin || this._loginService.Session.Accounts == null)
+            return items;
 
-  protected override Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
-  {
-    return this._repository.CountInfoAsync(from, till);
-  }
+        return items.Where(x => AccountSecurityHelper.CanReadTransaction(this._loginService, x)).ToList();
+    }
 
-  protected override Task<IEnumerable<InvoiceInfo>> GetFilteredListAsync(ListFilter filter)
-  {
-    return this._repository.GetInfoAsync(DateTime.MinValue, DateTime.MaxValue);
-  }
 
-  protected override Task<IEnumerable<InvoiceInfo>> GetFilteredListByDateAsync(
-    DateTime from,
-    DateTime till)
-  {
-    return this._repository.GetInfoAsync(from, till);
-  }
+    protected override async Task<int> CountFilteredListAsync(ListFilter filter)
+    {
+        if (this._loginService?.Session == null || this._loginService.Session.IsAdmin || this._loginService.Session.Accounts == null)
+            return await this._repository.CountInfoAsync(DateTime.MinValue, DateTime.MaxValue);
 
-  public bool HasCreateAccess => this._authorizer.CanCreate();
+        var items = await this.GetFilteredListAsync(filter);
+        return items?.Count() ?? 0;
+    }
+
+    protected override async Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
+    {
+        if (this._loginService?.Session == null || this._loginService.Session.IsAdmin || this._loginService.Session.Accounts == null)
+            return await this._repository.CountInfoAsync(from, till);
+
+        var items = await this.GetFilteredListByDateAsync(from, till);
+        return items?.Count() ?? 0;
+    }
+
+    protected override async Task<IEnumerable<InvoiceInfo>> GetFilteredListAsync(ListFilter filter)
+    {
+        var items = await this._repository.GetInfoAsync(DateTime.MinValue, DateTime.MaxValue);
+        return this.ApplySecurityFilter(items);
+    }
+
+    protected override async Task<IEnumerable<InvoiceInfo>> GetFilteredListByDateAsync(DateTime from, DateTime till)
+    {
+        var items = await this._repository.GetInfoAsync(from, till);
+        return this.ApplySecurityFilter(items);
+    }
+
+    public bool HasCreateAccess => this._authorizer.CanCreate();
 
   public ICommand CreateNewCommand
   {

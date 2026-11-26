@@ -115,7 +115,12 @@ public static class StockSlipsEndpoints
                     var linesList = new List<object>();
                     var unitConvertionsDict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
-                    if (linesGrouped.TryGetValue(s.Id, out var slipLines) && slipLines.Any())
+                    decimal linesSum = (linesGrouped.TryGetValue(s.Id, out var slipLines) && slipLines.Any())
+                          ? slipLines.Sum(l => l.ActionTotal != 0m ? l.ActionTotal : (l.Quantity * l.Price))
+                          : 0m;
+
+                    // Если строки есть и в них реально посчитана сумма — отдаем их
+                    if (slipLines != null && slipLines.Any() && linesSum > 0m)
                     {
                         foreach (var l in slipLines)
                         {
@@ -130,8 +135,9 @@ public static class StockSlipsEndpoints
                                 StockId = sId,
                                 UnitId = uId,
                                 CurrencyId = defCurId,
-                                Quantity = l.Quantity,
-                                Price = l.Price,
+                                Quantity = l.Quantity > 0m ? l.Quantity : 1m,
+                                ActionQuantity = l.Quantity > 0m ? l.Quantity : 1m,
+                                Price = l.Price > 0m ? l.Price : lineTotal,
                                 Total = lineTotal,
                                 ActionTotal = lineTotal,
                                 SortOrder = l.SortOrder
@@ -150,10 +156,11 @@ public static class StockSlipsEndpoints
                             }
                         }
                     }
+                    // Если строк нет ИЛИ в строках нули, но в шапке накладной есть DisplayTotal
                     else if (s.DisplayTotal > 0m)
                     {
-                        var dummyStockId = Guid.Empty.ToString();
-                        var dummyUnitId = Guid.Empty.ToString();
+                        var dummyStockId = (slipLines?.FirstOrDefault()?.StockId ?? Guid.Empty).ToString();
+                        var dummyUnitId = (slipLines?.FirstOrDefault()?.UnitId ?? Guid.Empty).ToString();
 
                         linesList.Add(new
                         {
@@ -163,6 +170,7 @@ public static class StockSlipsEndpoints
                             UnitId = dummyUnitId,
                             CurrencyId = defCurId,
                             Quantity = 1m,
+                            ActionQuantity = 1m,
                             Price = s.DisplayTotal,
                             Total = s.DisplayTotal,
                             ActionTotal = s.DisplayTotal,
@@ -181,13 +189,14 @@ public static class StockSlipsEndpoints
 
                     decimal finalTotal = s.DisplayTotal != 0m
                         ? s.DisplayTotal
-                        : (linesList.Any() ? allLines.Where(x => x.StockSlipId == s.Id).Sum(x => x.Quantity * x.Price) : 0m);
+                        : (linesSum > 0m ? linesSum : 0m);
+
 
                     return new
                     {
                         Id = s.Id.ToString(),
                         Code = s.Code ?? string.Empty,
-                        Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                        Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                         SlipType = s.SlipType,
                         Type = s.SlipType,
                         WarehouseId = s.WarehouseId?.ToString(),
@@ -253,7 +262,7 @@ public static class StockSlipsEndpoints
             {
                 Id = s.Id.ToString(),
                 Code = s.Code ?? string.Empty,
-                Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                 SlipType = s.SlipType,
                 Type = s.SlipType,
                 WarehouseId = s.WarehouseId?.ToString(),
@@ -324,11 +333,21 @@ public static class StockSlipsEndpoints
                 wId = defWh?.Id;
             }
 
-            DateTimeOffset date = new DateTimeOffset(DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc), TimeSpan.Zero);
+            DateTimeOffset date = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
             string? dateStr = GetStringProp(root, "date", "Date");
-            if (!string.IsNullOrEmpty(dateStr) && DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+            if (!string.IsNullOrEmpty(dateStr))
             {
-                date = new DateTimeOffset(DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc), TimeSpan.Zero);
+                string cleanStr = dateStr;
+                int plusIdx = cleanStr.IndexOf('+');
+                if (plusIdx > 0) cleanStr = cleanStr.Substring(0, plusIdx);
+                int minusIdx = cleanStr.LastIndexOf('-');
+                if (minusIdx > 10) cleanStr = cleanStr.Substring(0, minusIdx);
+                if (cleanStr.EndsWith("Z", StringComparison.OrdinalIgnoreCase)) cleanStr = cleanStr.Substring(0, cleanStr.Length - 1);
+
+                if (DateTime.TryParse(cleanStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                {
+                    date = new DateTimeOffset(parsedDate.Year, parsedDate.Month, parsedDate.Day, parsedDate.Hour, parsedDate.Minute, parsedDate.Second, TimeSpan.Zero);
+                }
             }
 
             bool isCompleted = GetBoolProp(root, "isCompleted", "IsCompleted");
@@ -508,16 +527,16 @@ public static class StockSlipsEndpoints
                 }
                 else if (field.Equals("Date", StringComparison.OrdinalIgnoreCase))
                 {
-                    var today = DateTime.Today;
-                    var todayStart = new DateTimeOffset(DateTime.SpecifyKind(today, DateTimeKind.Utc), TimeSpan.Zero);
+                    var todayUtc = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
+                    var todayStart = new DateTimeOffset(todayUtc, TimeSpan.Zero);
                     var tomorrowStart = todayStart.AddDays(1);
                     var yesterdayStart = todayStart.AddDays(-1);
 
-                    int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
-                    var weekStart = todayStart.AddDays(-1 * diff);
+                    int diff = (7 + ((int)todayUtc.DayOfWeek - (int)DayOfWeek.Monday)) % 7;
+                    var weekStart = todayStart.AddDays(-diff);
                     var pastWeekStart = weekStart.AddDays(-7);
 
-                    var monthStart = new DateTimeOffset(DateTime.SpecifyKind(new DateTime(today.Year, today.Month, 1), DateTimeKind.Utc), TimeSpan.Zero);
+                    var monthStart = new DateTimeOffset(new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.Zero);
                     var pastMonthStart = monthStart.AddMonths(-1);
 
                     var countToday = await db.StockSlips.CountAsync(s => s.Date >= todayStart && s.Date < tomorrowStart, ct);
@@ -555,31 +574,66 @@ public static class StockSlipsEndpoints
     private static DateTimeOffset ParseCleanDateOffset(string raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
-            return new DateTimeOffset(DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc), TimeSpan.Zero);
+            return new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
 
         raw = raw.Replace(" ", "+").Trim();
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+            return new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+
         if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
-        {
-            return new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
-        }
-        return new DateTimeOffset(DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc), TimeSpan.Zero);
+            return new DateTimeOffset(dt, TimeSpan.Zero);
+
+        return new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
     }
 
     private static DateTimeOffset ParseSafeFilterOffset(string raw, bool isTill = false, string? fromRaw = null)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return isTill
-                ? new DateTimeOffset(DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc), TimeSpan.Zero)
-                : new DateTimeOffset(DateTime.SpecifyKind(new DateTime(2000, 1, 1, 0, 0, 0), DateTimeKind.Utc), TimeSpan.Zero);
+                ? new DateTimeOffset(2099, 12, 31, 23, 59, 59, TimeSpan.Zero)
+                : new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
         raw = raw.Replace(" ", "+").Trim();
-        if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        DateTime dt;
+        bool parsed = false;
+
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+        {
+            dt = dto.DateTime;
+            parsed = true;
+        }
+        else if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtParsed))
+        {
+            dt = dtParsed;
+            parsed = true;
+        }
+        else
+        {
+            dt = default;
+        }
+
+        if (parsed)
         {
             if (isTill && dt.TimeOfDay == TimeSpan.Zero)
             {
-                if (!string.IsNullOrWhiteSpace(fromRaw) &&
-                    DateTime.TryParse(fromRaw.Replace(" ", "+").Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDt) &&
-                    dt.Date > fDt.Date)
+                DateTime fDt = default;
+                bool fromParsed = false;
+                if (!string.IsNullOrWhiteSpace(fromRaw))
+                {
+                    var fClean = fromRaw.Replace(" ", "+").Trim();
+                    if (DateTimeOffset.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDto))
+                    {
+                        fDt = fDto.DateTime;
+                        fromParsed = true;
+                    }
+                    else if (DateTime.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDtParsed))
+                    {
+                        fDt = fDtParsed;
+                        fromParsed = true;
+                    }
+                }
+
+                if (fromParsed && dt.Date > fDt.Date)
                 {
                     dt = dt.AddTicks(-1);
                 }
@@ -592,8 +646,8 @@ public static class StockSlipsEndpoints
         }
 
         return isTill
-            ? new DateTimeOffset(DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc), TimeSpan.Zero)
-            : new DateTimeOffset(DateTime.SpecifyKind(new DateTime(2000, 1, 1, 0, 0, 0), DateTimeKind.Utc), TimeSpan.Zero);
+            ? new DateTimeOffset(2099, 12, 31, 23, 59, 59, TimeSpan.Zero)
+            : new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
     }
 
     private static async Task<object[]> GetCurrencyConvertionsAsync(MermerDbContext db, DateTime docDate, CancellationToken ct)

@@ -19,22 +19,49 @@ using MvvmCross.Core.Navigation;
 using System;
 using System.Linq;
 using System.Threading.Tasks;
+using Mermer.Authorization.Enums;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Finance.DailyRegistery;
 
-public class DailyFundsRegisteryDetailsViewModel(
-  IRepository<DailyFundsRegistery> repository,
-  IListAuthorizer<DailyFundsRegistery> authorizer,
-  IConfigurator configurator,
-  ILoginService loginService,
-  Reference<Currency> currencies,
-  Reference<Depository> depositories,
-  IMvxNavigationService navigationService,
-  ITransactionCodeGenerationService codegentor,
-  IUserInteractionService userInteractionService) : 
-  FundsTransactionDetailsViewModel<DailyFundsRegistery, DailyFundsRegisteryLine>(repository, authorizer, configurator, loginService, currencies, depositories, navigationService, codegentor, userInteractionService)
+public class DailyFundsRegisteryDetailsViewModel :
+  FundsTransactionDetailsViewModel<DailyFundsRegistery, DailyFundsRegisteryLine>
 {
+    public DailyFundsRegisteryDetailsViewModel(
+        IRepository<DailyFundsRegistery> repository,
+        IListAuthorizer<DailyFundsRegistery> authorizer,
+        IConfigurator configurator,
+        ILoginService loginService,
+        Reference<Currency> currencies,
+        Reference<Depository> depositories,
+        IMvxNavigationService navigationService,
+        ITransactionCodeGenerationService codegentor,
+        IUserInteractionService userInteractionService)
+        : base(repository, authorizer, configurator, loginService, currencies, depositories, navigationService, codegentor, userInteractionService)
+    {
+    }
+
+    protected override async Task PostLoad()
+    {
+        await base.PostLoad();
+
+        // 1. Фильтрация выпадающего списка касс: только доступные для проведения операций
+        // Для существующего документа сохраняем видимость выбранной кассы при наличии CanRead
+        Depositories.Filter = d => !d.IsDisabled && (AccountSecurityHelper.CanOperate(this.LoginService, d.Id) ||
+            (!string.IsNullOrEmpty(ItemId) && d.Id == Details?.DepositoryId && AccountSecurityHelper.CanRead(this.LoginService, d.Id)));
+
+        // 2. Для новой записи подставляем первую разрешенную кассу
+        if (string.IsNullOrEmpty(ItemId))
+        {
+            if (string.IsNullOrEmpty(Details.DepositoryId) || !AccountSecurityHelper.CanOperate(this.LoginService, Details.DepositoryId))
+            {
+                var firstAllowed = Depositories?.List?.Where(Depositories.Filter).FirstOrDefault();
+                Details.DepositoryId = firstAllowed?.Id;
+            }
+        }
+
+        Depositories?.RaisePropertyChanged("List");
+    }
 
     protected override async Task<bool> OnSaveAsync()
     {
@@ -44,6 +71,12 @@ public class DailyFundsRegisteryDetailsViewModel(
             if (string.IsNullOrEmpty(Details.DepositoryId))
             {
                 throw new Exception(this["Field '{0}' is required", this["Depository"]]);
+            }
+
+            // 2. Проверка прав на проведение операций по выбранной кассе
+            if (!AccountSecurityHelper.CanOperate(this.LoginService, Details.DepositoryId))
+            {
+                throw new Exception("You do not have permission to use the selected depository.");
             }
 
             // 2. Документ реестра не может быть пустым

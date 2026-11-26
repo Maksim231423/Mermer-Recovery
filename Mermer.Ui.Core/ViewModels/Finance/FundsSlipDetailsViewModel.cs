@@ -20,6 +20,7 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Linq;
 using System.Threading.Tasks;
+using Mermer.Authorization.Enums;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Finance;
@@ -113,6 +114,10 @@ public class FundsSlipDetailsViewModel :
     {
         await base.PostLoad();
 
+        // ── ФИЛЬТРАЦИЯ КАСС ПО ПРАВАМ ПОЛЬЗОВАТЕЛЯ ──
+        Depositories.Filter = d => !d.IsDisabled && (AccountSecurityHelper.CanOperate(LoginService, d.Id) ||
+            (!string.IsNullOrEmpty(ItemId) && d.Id == Details?.DepositoryId && AccountSecurityHelper.CanRead(LoginService, d.Id)));
+
         if (string.IsNullOrEmpty(ItemId))
         {
             Details.SlipType = _newSlipType;
@@ -124,10 +129,9 @@ public class FundsSlipDetailsViewModel :
                     Details.DisplayCurrencyId = activeCurrencies.FirstOrDefault(c => c.IsDefault)?.Id ?? activeCurrencies.FirstOrDefault()?.Id;
             }
 
-            if (string.IsNullOrEmpty(Details.DepositoryId) && Depositories?.List != null)
-            {
-                Details.DepositoryId = Depositories.List.FirstOrDefault(d => !d.IsDisabled)?.Id ?? Depositories.List.FirstOrDefault()?.Id;
-            }
+            // Подставляем первую разрешенную для операций кассу
+            var allowedDepositories = Depositories?.List?.Where(Depositories.Filter).ToList();
+            Details.DepositoryId = allowedDepositories?.FirstOrDefault()?.Id;
 
             if (string.IsNullOrEmpty(Details.Code))
             {
@@ -280,6 +284,12 @@ public class FundsSlipDetailsViewModel :
             if (string.IsNullOrEmpty(Details.DepositoryId))
             {
                 throw new Exception(this["Field '{0}' is required", this["Depository"]]);
+            }
+
+            // Защита: проверка права проведения операций по выбранной кассе
+            if (!AccountSecurityHelper.CanOperate(LoginService, Details.DepositoryId))
+            {
+                throw new Exception("Access Denied: You do not have permission to operate with the selected depository.");
             }
 
             if (Details.Lines == null || !Details.Lines.Any())

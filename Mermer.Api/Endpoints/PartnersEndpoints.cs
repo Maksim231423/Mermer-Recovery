@@ -207,7 +207,7 @@ public static class PartnersEndpoints
             string? tillStr = req.Query["till"].FirstOrDefault();
 
             DateTime fUtc = ParseSafeDate(fromStr, isTill: false);
-            DateTime tUtc = ParseSafeDate(tillStr, isTill: true);
+            DateTime tUtc = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             Guid? singlePartnerGuid = Guid.TryParse(partnerId, out var pG) ? pG : null;
 
@@ -502,16 +502,15 @@ public static class PartnersEndpoints
                 return Results.Ok(facets);
             }
 
-            var todayLocal = DateTime.Today;
-            var todayUtc = DateTime.SpecifyKind(todayLocal, DateTimeKind.Utc);
+            var todayUtc = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
             var tomorrowUtc = todayUtc.AddDays(1);
             var yesterdayUtc = todayUtc.AddDays(-1);
 
-            int diff = (7 + (todayLocal.DayOfWeek - DayOfWeek.Monday)) % 7;
-            var weekStart = DateTime.SpecifyKind(todayLocal.AddDays(-1 * diff), DateTimeKind.Utc);
+            int diff = (7 + ((int)todayUtc.DayOfWeek - (int)DayOfWeek.Monday)) % 7;
+            var weekStart = todayUtc.AddDays(-diff);
             var pastWeekStart = weekStart.AddDays(-7);
 
-            var monthStart = new DateTime(todayLocal.Year, todayLocal.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+            var monthStart = new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc);
             var pastMonthStart = monthStart.AddMonths(-1);
 
             var countToday = await db.PartnerSlips.CountAsync(s => s.Date >= todayUtc && s.Date < tomorrowUtc, ct);
@@ -653,10 +652,15 @@ public static class PartnersEndpoints
                 officeGuid = defOffice?.Id;
             }
 
+            DateTime slipDate = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
             string dateStr = GetJsonString(root, "date", "Date");
-            DateTime slipDate = !string.IsNullOrEmpty(dateStr) && DateTime.TryParse(dateStr, out var parsedDate)
-                ? DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc)
-                : DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+            if (!string.IsNullOrEmpty(dateStr))
+            {
+                if (DateTimeOffset.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                    slipDate = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
+                else if (DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                    slipDate = DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc);
+            }
 
             string groupName = GetJsonString(root, "group", "Group") ?? string.Empty;
             string description = GetJsonString(root, "description", "Description") ?? string.Empty;
@@ -777,18 +781,17 @@ public static class PartnersEndpoints
         // 9. ФАСЕТЫ ДЛЯ PARTNER TRANSFERS
         group.MapGet("/transfers/facets", async (string? fields, MermerDbContext db, CancellationToken ct) =>
         {
-            var todayLocal = DateTime.Today;
-            var todayUtc = DateTime.SpecifyKind(todayLocal, DateTimeKind.Utc);
+            var todayUtc = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
             var tomorrowUtc = todayUtc.AddDays(1);
             var yesterdayUtc = todayUtc.AddDays(-1);
 
-            int diff = (7 + (todayLocal.DayOfWeek - DayOfWeek.Monday)) % 7;
-            var weekStart = DateTime.SpecifyKind(todayLocal.AddDays(-1 * diff), DateTimeKind.Utc);
+            int diff = (7 + ((int)todayUtc.DayOfWeek - (int)DayOfWeek.Monday)) % 7;
+            var weekStart = todayUtc.AddDays(-diff);
             var pastWeekStart = weekStart.AddDays(-7);
 
-            var monthStart = new DateTime(todayLocal.Year, todayLocal.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+            var monthStart = new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc);
             var pastMonthStart = monthStart.AddMonths(-1);
-            var yearStart = new DateTime(todayLocal.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var yearStart = new DateTime(todayUtc.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
             var countToday = await db.PartnerTransfers.CountAsync(t => t.Date >= todayUtc && t.Date < tomorrowUtc, ct);
             var countYesterday = await db.PartnerTransfers.CountAsync(t => t.Date >= yesterdayUtc && t.Date < todayUtc, ct);
@@ -956,10 +959,16 @@ public static class PartnersEndpoints
             Guid transferId = Guid.TryParse(idStr, out var parsedGuid) && parsedGuid != Guid.Empty ? parsedGuid : Guid.NewGuid();
 
             string code = GetJsonString(root, "code", "Code") ?? $"DOC-{DateTime.UtcNow:yyMMddHHmmss}";
+
+            DateTime transferDate = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
             string dateStr = GetJsonString(root, "date", "Date");
-            DateTime transferDate = !string.IsNullOrEmpty(dateStr) && DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate)
-                ? DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc)
-                : DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+            if (!string.IsNullOrEmpty(dateStr))
+            {
+                if (DateTimeOffset.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                    transferDate = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
+                else if (DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                    transferDate = DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc);
+            }
 
             string rawGroup = GetJsonString(root, "group", "Group");
             string groupName = string.IsNullOrWhiteSpace(rawGroup) ? string.Empty : rawGroup.Trim();
@@ -1110,7 +1119,7 @@ public static class PartnersEndpoints
             string? tillStr = req.Query["till"].FirstOrDefault();
 
             DateTime fUtc = ParseSafeDate(fromStr, isTill: false);
-            DateTime tUtc = ParseSafeDate(tillStr, isTill: true);
+            DateTime tUtc = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             Guid? pGuid = Guid.TryParse(partnerId, out var g) ? g : null;
 
@@ -1209,7 +1218,7 @@ public static class PartnersEndpoints
             string? tillStr = req.Query["till"].FirstOrDefault();
 
             DateTime fUtc = ParseSafeDate(fromStr, isTill: false);
-            DateTime tUtc = ParseSafeDate(tillStr, isTill: true);
+            DateTime tUtc = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             Guid? pGuid = Guid.TryParse(partnerId, out var g) ? g : null;
 
@@ -1461,7 +1470,9 @@ public static class PartnersEndpoints
             if (!pGuid.HasValue)
                 return Results.Ok(new { Balance = 0m });
 
-            DateTime dUtc = !string.IsNullOrEmpty(dateStr) ? ParseSafeDate(dateStr, isTill: false) : DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+            DateTime dUtc = !string.IsNullOrEmpty(dateStr)
+                ? ParseSafeDate(dateStr, isTill: false)
+                : DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc); // <-- UtcNow вместо Now
 
             var defCur = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault && !c.IsDisabled, ct)
                          ?? await db.Currencies.AsNoTracking().FirstOrDefaultAsync(ct);
@@ -1589,14 +1600,16 @@ public static class PartnersEndpoints
     #region Helpers
     private static DateTime ParseCleanDate(string? dateStr)
     {
-        if (string.IsNullOrWhiteSpace(dateStr)) return DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+        if (string.IsNullOrWhiteSpace(dateStr)) return DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
         dateStr = dateStr.Replace(" ", "+").Trim();
 
+        if (DateTimeOffset.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+            return DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
+
         if (DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
-        {
             return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
-        }
-        return DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+
+        return DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
     }
 
     private static DateTime ParseSafeDate(string? raw, bool isTill, string? fromRaw = null)
@@ -1606,15 +1619,46 @@ public static class PartnersEndpoints
                           : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
         raw = raw.Replace(" ", "+").Trim();
-        if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        DateTime dt;
+        bool parsed = false;
+
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+        {
+            dt = dto.DateTime;
+            parsed = true;
+        }
+        else if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtParsed))
+        {
+            dt = dtParsed;
+            parsed = true;
+        }
+        else
+        {
+            dt = default;
+        }
+
+        if (parsed)
         {
             if (isTill && dt.TimeOfDay == TimeSpan.Zero)
             {
-                // Если клиент передал till > from (например from=17.11, till=18.11), 
-                // значит till — это уже полночь следующего дня, не накидываем лишние сутки!
-                if (!string.IsNullOrWhiteSpace(fromRaw) &&
-                    DateTime.TryParse(fromRaw.Replace(" ", "+").Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDt) &&
-                    dt.Date > fDt.Date)
+                DateTime fDt = default;
+                bool fromParsed = false;
+                if (!string.IsNullOrWhiteSpace(fromRaw))
+                {
+                    var fClean = fromRaw.Replace(" ", "+").Trim();
+                    if (DateTimeOffset.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDto))
+                    {
+                        fDt = fDto.DateTime;
+                        fromParsed = true;
+                    }
+                    else if (DateTime.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDtParsed))
+                    {
+                        fDt = fDtParsed;
+                        fromParsed = true;
+                    }
+                }
+
+                if (fromParsed && dt.Date > fDt.Date)
                 {
                     dt = dt.AddTicks(-1);
                 }

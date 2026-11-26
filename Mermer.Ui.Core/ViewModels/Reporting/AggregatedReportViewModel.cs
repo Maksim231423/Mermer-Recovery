@@ -23,6 +23,8 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Services;
+using MvvmCross.Platform;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Reporting;
@@ -37,6 +39,8 @@ public class AggregatedReportViewModel : BaseViewModel
   private DateTime _dateFilterFrom = DateTime.Today;
   private DateTime _dateFilterTill = DateTime.Today;
   private bool _loaded;
+    private readonly ILoginService _loginService;
+
     public object SelectedItem { get; set; }
     public System.Windows.Input.ICommand SelectOrViewDetailsCommand { get; set; }
 
@@ -48,12 +52,14 @@ public class AggregatedReportViewModel : BaseViewModel
     IMvxNavigationService navigationService,
     IUserInteractionService userInteractionService)
     : base(navigationService, userInteractionService)
-  {
+    {
     this._configurator = configurator;
     this._printingService = printingService;
     this._repository = repository;
     this.Offices = offices;
         this.Types = new LocalizedTransactionTypes("Repricing");
+
+        try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
     }
 
   public Reference<Office> Offices { get; }
@@ -82,9 +88,11 @@ public class AggregatedReportViewModel : BaseViewModel
         get
         {
             var selectedOfficeIds = this.SelectedOfficeIds;
-            return selectedOfficeIds != null
+            var list = selectedOfficeIds != null
                 ? selectedOfficeIds.Where(x => x != null).Select(x => x.ToString()).ToArray()
                 : Array.Empty<string>();
+
+            return list.Where(id => AccountSecurityHelper.CanRead(this._loginService, id)).ToArray();
         }
     }
 
@@ -112,43 +120,50 @@ public class AggregatedReportViewModel : BaseViewModel
 
     protected override async Task PreLoad()
     {
-        if (!_loaded && (SelectedOfficeIds == null || !SelectedOfficeIds.Any()))
+        if (this.Offices != null)
         {
-            var config = await _configurator.GetConfigAsync<AppSettings>();
-            if (config != null && !string.IsNullOrEmpty(config.DefaultOfficeId))
-            {
-                SelectedOfficeIds = new List<object> { config.DefaultOfficeId };
-            }
-            else
-            {
-                SelectedOfficeIds = new List<object>(); // Инициализируем пустым, если офиса нет
-            }
+            this.Offices.Filter = o => !o.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, o.Id);
         }
-
-        _loaded = true;
 
         await Task.WhenAll(
             base.PreLoad(),
             Offices.Initialize()
         );
+
+        if (!_loaded && (SelectedOfficeIds == null || !SelectedOfficeIds.Any()))
+        {
+            var config = await _configurator.GetConfigAsync<AppSettings>();
+            string defOffice = config?.DefaultOfficeId;
+            if (!string.IsNullOrEmpty(defOffice) && AccountSecurityHelper.CanRead(this._loginService, defOffice))
+            {
+                SelectedOfficeIds = new List<object> { defOffice };
+            }
+            else
+            {
+                var firstAllowed = this.Offices?.List?.FirstOrDefault();
+                SelectedOfficeIds = firstAllowed != null ? new List<object> { firstAllowed.Id } : new List<object>();
+            }
+        }
+
+        _loaded = true;
     }
 
     protected override async Task OnLoad()
     {
         try
         {
-            // Безопасный вызов репозитория
-            var safeOfficeIds = this.OfficeIds ?? Array.Empty<string>();
+            var safeOfficeIds = this.OfficeIds;
+            if (safeOfficeIds.Length == 0)
+            {
+                safeOfficeIds = this.Offices?.List?.Select(o => o.Id).ToArray() ?? Array.Empty<string>();
+            }
+
             var fetchedReport = await this._repository.GetAsync(safeOfficeIds, this.DateFilterFrom, this.DateFilterTillInclusive);
-
-            // Если база вернула null, создаем пустой каркас отчета, чтобы XAML не упал
             this.Report = fetchedReport ?? new AggregatedReport();
-
             this.SubCaption = $"{this.DateFilterFrom:MMM d} - {this.DateFilterTill:MMM d}";
         }
         catch (Exception ex)
         {
-            // Если ошибка произойдет глубоко в базе, мы ее перехватим и не дадим крашнуть окно
             this.Report = new AggregatedReport();
             this.UserInteractionService.ShowExceptionMessage(ex);
         }

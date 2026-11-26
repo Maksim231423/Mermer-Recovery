@@ -1,16 +1,17 @@
-﻿using System;
+﻿using Mermer.Data.Postgres;
+using Mermer.Data.Postgres.Abstractions;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.EntityFrameworkCore;
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Http;
-using Microsoft.AspNetCore.Routing;
-using Microsoft.EntityFrameworkCore;
-using Mermer.Data.Postgres;
-using Mermer.Data.Postgres.Abstractions;
 using PgInvoice = Mermer.Data.Postgres.Models.Invoice;
 
 namespace Mermer.Api.Endpoints;
@@ -24,14 +25,14 @@ public static class InvoicesEndpoints
 
         // 1. СПИСОК НАКЛАДНЫХ
         group.MapGet("/", async (
-             DateTime? from,
-             DateTime? till,
-             string? displayCurrencyId,
-             IInvoicesRepository repo,
-             CancellationToken ct) =>
+         DateTimeOffset? from,
+         DateTimeOffset? till,
+         string? displayCurrencyId,
+         IInvoicesRepository repo,
+         CancellationToken ct) =>
         {
-            var startDate = EnsureUtc(from ?? DateTime.Now.AddMonths(-1), isTill: false);
-            var endDate = EnsureUtc(till ?? DateTime.Now.AddDays(1), isTill: true, fromDt: from);
+            var startDate = EnsureUtc(from, isTill: false, fallback: DateTime.UtcNow.Date.AddMonths(-1));
+            var endDate = EnsureUtc(till, isTill: true, fromDt: from, fallback: DateTime.UtcNow.Date.AddDays(1));
 
             var info = await repo.GetInfoAsync(startDate, endDate, displayCurrencyId, ct);
 
@@ -57,16 +58,17 @@ public static class InvoicesEndpoints
                 ActionDiscountsTotal = i.DiscountsTotal,
                 ActionGrandTotal = i.GrandTotal
             });
+            Console.WriteLine($"[GET INVOICES DEBUG] First date: {info.FirstOrDefault()?.Date:yyyy-MM-dd HH:mm:ss} (Kind: {info.FirstOrDefault()?.Date.Kind})");
 
             return Results.Json(uiResponse, jsonOptions);
         })
         .WithName("InvoicesGetInfo");
 
         // 2. КОЛИЧЕСТВО НАКЛАДНЫХ
-        group.MapGet("/count", async (DateTime? from, DateTime? till, IInvoicesRepository repo, CancellationToken ct) =>
+        group.MapGet("/count", async (DateTimeOffset? from, DateTimeOffset? till, IInvoicesRepository repo, CancellationToken ct) =>
         {
-            var startDate = EnsureUtc(from ?? DateTime.Now.AddYears(-10), isTill: false);
-            var endDate = EnsureUtc(till ?? DateTime.Now.AddYears(10), isTill: true, fromDt: from);
+            var startDate = EnsureUtc(from, isTill: false, fallback: new DateTime(2000, 1, 1));
+            var endDate = EnsureUtc(till, isTill: true, fromDt: from, fallback: new DateTime(2099, 12, 31, 23, 59, 59));
             var count = await repo.CountInfoAsync(startDate, endDate, ct);
             return Results.Json(new { count }, jsonOptions);
         })
@@ -110,7 +112,7 @@ public static class InvoicesEndpoints
                 }
                 else if (field.Equals("Date", StringComparison.OrdinalIgnoreCase))
                 {
-                    var today = DateTime.Today;
+                    var today = DateTime.UtcNow.Date;
                     var todayStart = DateTime.SpecifyKind(today, DateTimeKind.Utc);
                     var tomorrowStart = todayStart.AddDays(1);
                     var yesterdayStart = todayStart.AddDays(-1);
@@ -154,7 +156,6 @@ public static class InvoicesEndpoints
         })
         .WithName("InvoicesGetFacets");
 
-        // 4. НАКЛАДНАЯ ПО ID
         group.MapGet("/{id}", async (string id, IInvoicesRepository repo, CancellationToken ct) =>
         {
             var inv = await repo.GetAsync(id, ct);
@@ -191,7 +192,30 @@ public static class InvoicesEndpoints
                 pgInvoice.Tags = extractedTags;
             }
 
-            pgInvoice.Date = DateTime.SpecifyKind(pgInvoice.Date, DateTimeKind.Utc);
+            string? dateStr = null;
+            if (doc.RootElement.TryGetProperty("Date", out var dProp) || doc.RootElement.TryGetProperty("date", out dProp))
+                dateStr = dProp.GetString();
+
+            if (!string.IsNullOrEmpty(dateStr))
+            {
+                // Отрезаем любые временные зоны
+                string cleanStr = dateStr;
+                int plusIdx = cleanStr.IndexOf('+');
+                if (plusIdx > 0) cleanStr = cleanStr.Substring(0, plusIdx);
+                int minusIdx = cleanStr.LastIndexOf('-');
+                if (minusIdx > 10) cleanStr = cleanStr.Substring(0, minusIdx);
+                if (cleanStr.EndsWith("Z", StringComparison.OrdinalIgnoreCase)) cleanStr = cleanStr.Substring(0, cleanStr.Length - 1);
+
+                if (DateTime.TryParse(cleanStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                {
+                    // Принудительно устанавливаем точные настенные часы как UTC
+                    pgInvoice.Date = new DateTime(parsedDate.Year, parsedDate.Month, parsedDate.Day, parsedDate.Hour, parsedDate.Minute, parsedDate.Second, DateTimeKind.Utc);
+                }
+            }
+            else
+            {
+                pgInvoice.Date = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+            }
 
             var defOffice = await db.Offices.AsNoTracking().FirstOrDefaultAsync(o => !o.IsDisabled, ct);
             Guid? defaultOfficeId = defOffice?.Id;
@@ -272,13 +296,19 @@ public static class InvoicesEndpoints
                 }
                 else
                 {
-                    // Защита от перезаписи даты и валюты создания при редактировании:
-                    pgInvoice.Date = existing.Date;
-                    pgInvoice.DisplayCurrencyId = existing.DisplayCurrencyId;
+                    // Если дата пришла с клиента явно — сохраняем именно её, а не затираем старой из базы
+                    if (string.IsNullOrEmpty(dateStr))
+                    {
+                        pgInvoice.Date = existing.Date;
+                    }
+                    if (string.IsNullOrWhiteSpace(pgInvoice.DisplayCurrencyId))
+                    {
+                        pgInvoice.DisplayCurrencyId = existing.DisplayCurrencyId;
+                    }
                     await repo.UpdateAsync(pgInvoice, ct);
                 }
 
-                return Results.Json(pgInvoice, jsonOptions);
+                return Results.Json(new { id = pgInvoice.Id, code = pgInvoice.Code }, jsonOptions);
             }
             catch (Exception ex)
             {
@@ -304,16 +334,15 @@ public static class InvoicesEndpoints
 
         // 8. СПИСОК С ДЕТАЛИЗАЦИЕЙ ОПЛАТ
         group.MapGet("/payment-info", async (
-            DateTime? from,
-            DateTime? till,
-            string? officeId,
+            DateTimeOffset ? from, DateTimeOffset ? till,
+            string ? officeId,
             string? partnerId,
             string? displayCurrencyId,
             IInvoicesRepository repo,
             CancellationToken ct) =>
         {
-            var startDate = EnsureUtc(from ?? DateTime.Now.AddYears(-10), isTill: false);
-            var endDate = EnsureUtc(till ?? DateTime.Now.AddYears(10), isTill: true, fromDt: from);
+            var startDate = EnsureUtc(from, isTill: false, fallback: new DateTime(2000, 1, 1));
+            var endDate = EnsureUtc(till, isTill: true, fromDt: from, fallback: new DateTime(2099, 12, 31, 23, 59, 59));
 
             var result = await repo.GetPaymentInfoAsync(startDate, endDate, officeId, partnerId, displayCurrencyId, ct);
             return Results.Json(result, jsonOptions);
@@ -321,15 +350,14 @@ public static class InvoicesEndpoints
         .WithName("InvoicesGetPaymentInfo");
 
         group.MapGet("/payment-info/count", async (
-            DateTime? from,
-            DateTime? till,
+            DateTimeOffset? from, DateTimeOffset? till,
             string? officeId,
             string? partnerId,
             IInvoicesRepository repo,
             CancellationToken ct) =>
         {
-            var startDate = EnsureUtc(from ?? DateTime.Now.AddYears(-10), isTill: false);
-            var endDate = EnsureUtc(till ?? DateTime.Now.AddYears(10), isTill: true, fromDt: from);
+            var startDate = EnsureUtc(from, isTill: false, fallback: new DateTime(2000, 1, 1));
+            var endDate = EnsureUtc(till, isTill: true, fromDt: from, fallback: new DateTime(2099, 12, 31, 23, 59, 59));
 
             var count = await repo.CountPaymentInfoAsync(startDate, endDate, officeId, partnerId, ct);
             return Results.Json(new { count }, jsonOptions);
@@ -339,14 +367,40 @@ public static class InvoicesEndpoints
         return app;
     }
 
-    private static DateTime EnsureUtc(DateTime dt, bool isTill = false, DateTime? fromDt = null)
+    private static string? GetStringProp(JsonElement el, params string[] names)
     {
+        foreach (var name in names)
+        {
+            foreach (var prop in el.EnumerateObject())
+            {
+                if (string.Equals(prop.Name, name, StringComparison.OrdinalIgnoreCase) && prop.Value.ValueKind == JsonValueKind.String)
+                {
+                    return prop.Value.GetString();
+                }
+            }
+        }
+        return null;
+    }
+
+    private static DateTime EnsureUtc(DateTimeOffset? dto, bool isTill = false, DateTimeOffset? fromDt = null, DateTime? fallback = null)
+    {
+        DateTime dt;
+        if (dto.HasValue)
+        {
+            // .DateTime забирает настенные часы пользователя
+            dt = dto.Value.DateTime;
+        }
+        else
+        {
+            dt = fallback ?? (isTill ? DateTime.UtcNow.Date.AddDays(1) : DateTime.UtcNow.Date.AddMonths(-1));
+        }
+
         if (dt == DateTime.MinValue || dt.Year <= 2000) return DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
         if (dt == DateTime.MaxValue || dt.Year >= 2099) return DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc);
 
         if (isTill && dt.TimeOfDay == TimeSpan.Zero)
         {
-            if (fromDt.HasValue && dt.Date > fromDt.Value.Date)
+            if (fromDt.HasValue && dt.Date > fromDt.Value.DateTime.Date)
             {
                 dt = dt.AddTicks(-1);
             }

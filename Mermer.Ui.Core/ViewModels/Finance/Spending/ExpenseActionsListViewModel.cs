@@ -16,6 +16,8 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Services;
+using MvvmCross.Platform;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Finance.Spending;
@@ -27,6 +29,7 @@ public class ExpenseActionsListViewModel : ListViewModelBaseWithFilterDate<Expen
     private List<object> _selectedDepositoryIds;
     private string _expenseId;
     private bool _loaded;
+    private readonly ILoginService _loginService;
 
     public ExpenseActionsListViewModel(
         IMvxMessenger messenger,
@@ -43,6 +46,52 @@ public class ExpenseActionsListViewModel : ListViewModelBaseWithFilterDate<Expen
         this.Expenses = expenses;
         this.Depositories = depositories;
         this.Types = new LocalizedTransactionTypes("Repricing");
+        try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
+    }
+
+    private string _depositoryId;
+
+    public string DepositoryId
+    {
+        get => this._depositoryId;
+        set
+        {
+            if (this._depositoryId == value) return;
+            this._depositoryId = value;
+            this.RaisePropertyChanged(nameof(DepositoryId));
+
+            if (!string.IsNullOrEmpty(value))
+                this._selectedDepositoryIds = new List<object> { value };
+            else
+                this._selectedDepositoryIds = null;
+
+            this.RaisePropertyChanged(nameof(SelectedDepositoryIds));
+            this.RaisePropertyChanged(nameof(DepositoryIds));
+            this.OnDepositoryFilterChanged();
+        }
+    }
+
+    public string SelectedDepositoryId
+    {
+        get => this.DepositoryId;
+        set => this.DepositoryId = value;
+    }
+
+    private object _selectedDepository;
+    public object SelectedDepository
+    {
+        get => this._selectedDepository;
+        set
+        {
+            this._selectedDepository = value;
+            this.RaisePropertyChanged(nameof(SelectedDepository));
+
+            var id = (value as Mermer.Enterprise.Models.Depository)?.Id
+                  ?? (value as Mermer.Data.Models.IModel)?.Id
+                  ?? value?.ToString();
+
+            this.DepositoryId = id;
+        }
     }
 
     public List<object> SelectedDepositoryIds
@@ -53,14 +102,31 @@ public class ExpenseActionsListViewModel : ListViewModelBaseWithFilterDate<Expen
             if (this._selectedDepositoryIds != null && value != null && this._selectedDepositoryIds.SequenceEqual(value))
                 return;
 
-            if (!this.SetProperty<List<object>>(ref this._selectedDepositoryIds, value, nameof(SelectedDepositoryIds)))
-                return;
+            this._selectedDepositoryIds = value;
+            this._depositoryId = value?.FirstOrDefault()?.ToString();
 
-            if (_loaded && !this.IsBusy)
-            {
-                this.Initialize();
-            }
+            this.RaisePropertyChanged(nameof(SelectedDepositoryIds));
+            this.RaisePropertyChanged(nameof(DepositoryId));
+            this.RaisePropertyChanged(nameof(DepositoryIds));
+
+            this.OnDepositoryFilterChanged();
         }
+    }
+
+    private void OnDepositoryFilterChanged()
+    {
+        if (!this._loaded || this.IsBusy) return;
+
+        this.InvokeOnMainThread(async () =>
+        {
+            if (this.SelectedFilter != null)
+                await this.LoadByFilterAsync(this.SelectedFilter, false);
+            else
+                await this.LoadByDateAsync(false);
+
+            if (this.Filters != null)
+                await Task.WhenAll(this.Filters.Select(f => f.Initialize()));
+        });
     }
 
     public string[] DepositoryIds
@@ -68,14 +134,58 @@ public class ExpenseActionsListViewModel : ListViewModelBaseWithFilterDate<Expen
         get
         {
             var list = this.SelectedDepositoryIds;
-            if (list == null || !list.Any()) return Array.Empty<string>();
+            if (list == null || !list.Any())
+            {
+                return this.Depositories?.List?
+                    .Select(d => d.Id)
+                    .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                    .ToArray() ?? Array.Empty<string>();
+            }
 
-            return list
-                .SelectMany(x => (x?.ToString() ?? string.Empty).Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries))
-                .Select(x => x.Trim())
-                .Where(x => !string.IsNullOrEmpty(x) && Guid.TryParse(x, out _))
+            var ids = new List<string>();
+
+            foreach (var item in list)
+            {
+                if (item == null) continue;
+
+                if (item is Mermer.Enterprise.Models.Depository dep)
+                {
+                    ids.Add(dep.Id);
+                    continue;
+                }
+
+                if (item is Mermer.Data.Models.IModel model)
+                {
+                    ids.Add(model.Id);
+                    continue;
+                }
+
+                string str = item.ToString();
+                if (string.Equals(str, "All", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(str, "Select All", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(str, "SelectAll", StringComparison.OrdinalIgnoreCase))
+                {
+                    return this.Depositories?.List?
+                        .Select(d => d.Id)
+                        .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                        .ToArray() ?? Array.Empty<string>();
+                }
+
+                var split = str.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                foreach (var s in split)
+                {
+                    var cleanId = s.Trim();
+                    if (!string.IsNullOrEmpty(cleanId) && cleanId != "00000000-0000-0000-0000-000000000000")
+                        ids.Add(cleanId);
+                }
+            }
+
+            var result = ids
+                .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
+
+            return result.Length > 0 ? result : new[] { "__NO_ACCESS__" };
         }
     }
 
@@ -100,14 +210,7 @@ public class ExpenseActionsListViewModel : ListViewModelBaseWithFilterDate<Expen
 
     protected override async Task PreLoad()
     {
-        if (!_loaded && (SelectedDepositoryIds == null || !SelectedDepositoryIds.Any()))
-        {
-            AppSettings configAsync = await _configurator.GetConfigAsync<AppSettings>();
-            if (configAsync != null && !string.IsNullOrEmpty(configAsync.DefaultDepositoryId))
-            {
-                SelectedDepositoryIds = new List<object> { configAsync.DefaultDepositoryId };
-            }
-        }
+        this.Depositories.Filter = d => !d.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, d.Id);
 
         await Task.WhenAll(
             base.PreLoad(),
@@ -115,27 +218,77 @@ public class ExpenseActionsListViewModel : ListViewModelBaseWithFilterDate<Expen
             Depositories.Initialize()
         );
 
+        if (!this._loaded)
+        {
+            this._selectedDepositoryIds = null;
+            this._depositoryId = null;
+            this._selectedDepository = null;
+            this.RaisePropertyChanged(nameof(SelectedDepositoryIds));
+            this.RaisePropertyChanged(nameof(DepositoryId));
+            this.RaisePropertyChanged(nameof(SelectedDepository));
+            this.RaisePropertyChanged(nameof(DepositoryIds));
+            this._loaded = true;
+        }
+
         _loaded = true;
     }
 
-    protected override Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
+    protected virtual async Task LoadByFilterAsync(ListFilter filter, bool setBusy = true)
     {
-        return this._repository.CountAsync(from, till, this.DepositoryIds, this.ExpenseId);
+        if (setBusy) this.IsBusy = true;
+        try
+        {
+            if (filter is ListFilterByDate listFilterByDate)
+            {
+                this.DateFilterFrom = listFilterByDate.From;
+                this.DateFilterTill = listFilterByDate.Till;
+                this.List = await this.GetFilteredListByDateAsync(this.DateFilterFrom, this.DateFilterTillInclusive);
+            }
+            else
+            {
+                this.List = await this.GetFilteredListAsync(filter);
+            }
+
+            this.SubCaption = filter.Title;
+        }
+        catch (Exception ex)
+        {
+            this.UserInteractionService?.ShowExceptionMessage(ex);
+        }
+        finally
+        {
+            if (setBusy) this.IsBusy = false;
+        }
     }
 
-    protected override Task<int> CountFilteredListAsync(ListFilter filter)
+    protected override async Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
     {
-        return this._repository.CountAsync(null, null, this.DepositoryIds, this.ExpenseId);
+        var depIds = this.DepositoryIds;
+        if (depIds.Length == 1 && depIds[0] == "__NO_ACCESS__")
+            return 0;
+
+        return await this._repository.CountAsync(from, till, depIds, this.ExpenseId);
     }
 
-    protected override Task<IEnumerable<ExpenseAction>> GetFilteredListByDateAsync(DateTime from, DateTime till)
+    protected override async Task<int> CountFilteredListAsync(ListFilter filter)
     {
-        return this._repository.GetAsync(from, till, this.DepositoryIds, this.ExpenseId);
+        var depIds = this.DepositoryIds;
+        if (depIds.Length == 1 && depIds[0] == "__NO_ACCESS__")
+            return 0;
+
+        return await this._repository.CountAsync(null, null, depIds, this.ExpenseId);
     }
 
-    protected override Task<IEnumerable<ExpenseAction>> GetFilteredListAsync(ListFilter filter)
+    protected override async Task<IEnumerable<ExpenseAction>> GetFilteredListByDateAsync(DateTime from, DateTime till)
     {
-        return this._repository.GetAsync(null, null, this.DepositoryIds, this.ExpenseId);
+        var result = await this._repository.GetAsync(from, till, this.DepositoryIds, this.ExpenseId);
+        return result?.Where(x => AccountSecurityHelper.CanRead(this._loginService, x.ActionDepositoryId));
+    }
+
+    protected override async Task<IEnumerable<ExpenseAction>> GetFilteredListAsync(ListFilter filter)
+    {
+        var result = await this._repository.GetAsync(null, null, this.DepositoryIds, this.ExpenseId);
+        return result?.Where(x => AccountSecurityHelper.CanRead(this._loginService, x.ActionDepositoryId));
     }
 
     protected override Expression<Func<ExpenseAction, bool>> GetDateFilter(DateTime from, DateTime till) => throw new NotImplementedException();

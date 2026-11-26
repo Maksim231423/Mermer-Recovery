@@ -16,6 +16,8 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Services;
+using MvvmCross.Platform;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.StockManagement;
@@ -32,6 +34,7 @@ public class StockBalancesByDateAndWarehousesListViewModel : BaseViewModel
     private ObservableCollection<StockBalanceByWarehouses> _list;
     private StockBalanceByWarehouses _selectedItem;
     private bool _loaded;
+    private readonly ILoginService _loginService;
 
     public System.Windows.Input.ICommand SelectOrViewDetailsCommand => new MvvmCross.Core.ViewModels.MvxCommand(() =>
     {
@@ -56,6 +59,8 @@ public class StockBalancesByDateAndWarehousesListViewModel : BaseViewModel
         this.StockSearcher.ResultSelected += new SearchResultSelected(this.OnStockSearcherOnResultSelected);
         this.SelectedStockIds = new ObservableCollection<string>();
         this._list = new ObservableCollection<StockBalanceByWarehouses>();
+
+        try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
     }
 
     public StockSearcher StockSearcher { get; }
@@ -105,7 +110,7 @@ public class StockBalancesByDateAndWarehousesListViewModel : BaseViewModel
 
             return this.SelectedWarehouseIds
                 .Select(x => x?.ToString())
-                .Where(x => !string.IsNullOrWhiteSpace(x))
+                .Where(x => !string.IsNullOrWhiteSpace(x) && AccountSecurityHelper.CanRead(this._loginService, x))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
         }
@@ -167,6 +172,11 @@ public class StockBalancesByDateAndWarehousesListViewModel : BaseViewModel
 
     protected override async Task PreLoad()
     {
+        if (this.Warehouses != null)
+        {
+            this.Warehouses.Filter = w => !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id);
+        }
+
         if (!_loaded)
         {
             await Task.WhenAll(base.PreLoad(), this.Currencies.Initialize(), this.Warehouses.Initialize(), this.StockSearcher.Initialize());
@@ -306,7 +316,7 @@ public class StockBalancesByDateAndWarehousesListViewModel : BaseViewModel
     private void GenerateColumns()
     {
         this.Columns = this.Warehouses.List
-            .Where(x => this.WarehouseIds.Contains(x.Id))
+            .Where(x => this.WarehouseIds.Contains(x.Id) && AccountSecurityHelper.CanRead(this._loginService, x.Id))
             .Select(x => new ColumnDescription(x.Id, x.Name))
             .ToArray();
     }

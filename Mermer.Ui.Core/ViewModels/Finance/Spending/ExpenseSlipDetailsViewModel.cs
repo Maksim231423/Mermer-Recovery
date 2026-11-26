@@ -23,6 +23,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Finance.Spending;
@@ -58,9 +59,25 @@ public class ExpenseSlipDetailsViewModel :
     {
         await base.PostLoad();
 
+        // 1. Фильтрация выпадающего списка касс: только кассы с правом Operate
+        // Для существующего документа разрешаем отображение кассы с правом Read
+        Depositories.Filter = d => !d.IsDisabled && (AccountSecurityHelper.CanOperate(this.LoginService, d.Id) ||
+            (!string.IsNullOrEmpty(ItemId) && d.Id == Details?.DepositoryId && AccountSecurityHelper.CanRead(this.LoginService, d.Id)));
+
+        // 2. Для нового документа выбираем первую разрешенную кассу
+        if (string.IsNullOrEmpty(ItemId))
+        {
+            if (string.IsNullOrEmpty(Details.DepositoryId) || !AccountSecurityHelper.CanOperate(this.LoginService, Details.DepositoryId))
+            {
+                var firstAllowed = Depositories?.List?.Where(Depositories.Filter).FirstOrDefault();
+                Details.DepositoryId = firstAllowed?.Id;
+            }
+        }
+
         IEnumerable<string> usedExpenseIds = Details.Lines.Select(x => x.ExpenseId).Distinct();
         Expenses.Filter = x => !x.IsDisabled || usedExpenseIds.Contains(x.Id);
 
+        Depositories?.RaisePropertyChanged("List");
         Details.RaisePropertyChanged("DisplayTotal");
     }
 
@@ -72,6 +89,12 @@ public class ExpenseSlipDetailsViewModel :
             if (string.IsNullOrEmpty(Details.DepositoryId))
             {
                 throw new Exception(this["Field '{0}' is required", this["Depository"]]);
+            }
+
+            // Защита: проверка прав на проведение операций по выбранной кассе
+            if (!AccountSecurityHelper.CanOperate(this.LoginService, Details.DepositoryId))
+            {
+                throw new Exception("You do not have permission to operate with the selected depository.");
             }
 
             // 2. Документ не может быть пустым

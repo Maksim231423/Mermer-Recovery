@@ -29,9 +29,9 @@ public static class FinanceEndpoints
         // =========================================================================
         // 1. СПИСОК ДЛЯ COMMERCE (BILLS) С ПАГИНАЦИЕЙ
         // =========================================================================
-        Func<DateTime?, DateTime?, string?, string?, int?, int?, MermerDbContext, CancellationToken, Task<IResult>> getBillsHandler =
-            async (from, till, depositoryId, partnerId, limit, offset, db, ct) =>
-            {
+        Func<DateTimeOffset?, DateTimeOffset?, string?, string?, int?, int?, MermerDbContext, CancellationToken, Task<IResult>> getBillsHandler =
+    async (from, till, depositoryId, partnerId, limit, offset, db, ct) =>
+    {
                 int take = limit.HasValue ? Math.Clamp(limit.Value, 1, 50000) : 50000;
                 int skip = offset.GetValueOrDefault(0);
 
@@ -39,31 +39,32 @@ public static class FinanceEndpoints
                     .AsNoTracking()
                     .Where(s => !s.IsDisabled);
 
-                if (from.HasValue && from.Value.Year > 2000)
-                {
-                    var startDate = DateTime.SpecifyKind(from.Value, DateTimeKind.Utc);
-                    query = query.Where(s => s.Date >= startDate);
-                }
+        if (from.HasValue && from.Value.Year > 2000)
+        {
+            var startDate = DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc);
+            query = query.Where(s => s.Date >= startDate);
+        }
 
-                if (till.HasValue && till.Value.Year < 2099)
-                {
-                    DateTime endDt;
-                    if (till.Value.TimeOfDay == TimeSpan.Zero)
-                    {
-                        if (from.HasValue && till.Value.Date > from.Value.Date)
-                            endDt = till.Value.AddTicks(-1);
-                        else
-                            endDt = till.Value.Date.AddDays(1).AddTicks(-1);
-                    }
-                    else
-                    {
-                        endDt = till.Value;
-                    }
-                    var endDate = DateTime.SpecifyKind(endDt, DateTimeKind.Utc);
-                    query = query.Where(s => s.Date <= endDate);
-                }
+        if (till.HasValue && till.Value.Year < 2099)
+        {
+            var rawTill = till.Value.DateTime;
+            DateTime endDt;
+            if (rawTill.TimeOfDay == TimeSpan.Zero)
+            {
+                if (from.HasValue && rawTill.Date > from.Value.DateTime.Date)
+                    endDt = rawTill.AddTicks(-1);
+                else
+                    endDt = rawTill.Date.AddDays(1).AddTicks(-1);
+            }
+            else
+            {
+                endDt = rawTill;
+            }
+            var endDate = DateTime.SpecifyKind(endDt, DateTimeKind.Utc);
+            query = query.Where(s => s.Date <= endDate);
+        }
 
-                query = query.Where(s => s.FundsSlipType != null &&
+        query = query.Where(s => s.FundsSlipType != null &&
                                          (s.FundsSlipType.ToLower() == "payment" ||
                                           s.FundsSlipType.ToLower() == "collection" ||
                                           s.FundsSlipType.ToLower() == "expense"));
@@ -147,41 +148,41 @@ public static class FinanceEndpoints
         // =========================================================================
         // 2. СПИСОК ДЛЯ FINANCE (FUNDS SLIPS) С ПАГИНАЦИЕЙ
         // =========================================================================
-        Func<DateTime?, DateTime?, string?, string?, int?, int?, MermerDbContext, CancellationToken, Task<IResult>> getFundsSlipsHandler =
-            async (from, till, depositoryId, partnerId, limit, offset, db, ct) =>
-            {
+        Func<DateTimeOffset?, DateTimeOffset?, string?, string?, int?, int?, MermerDbContext, CancellationToken, Task<IResult>> getFundsSlipsHandler =
+        async (from, till, depositoryId, partnerId, limit, offset, db, ct) =>
+        {
                 int take = limit.HasValue ? Math.Clamp(limit.Value, 1, 1000) : 200;
                 int skip = offset.GetValueOrDefault(0);
 
-                var startDate = from.HasValue
-                    ? DateTime.SpecifyKind(from.Value, DateTimeKind.Utc)
-                    : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
+            var startDate = from.HasValue && from.Value.Year > 2000
+? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
+: DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
-                DateTime endDate;
-                if (till.HasValue && till.Value.Year < 2099)
+            DateTime endDate;
+            if (till.HasValue && till.Value.Year < 2099)
+            {
+                var rawTill = till.Value.DateTime;
+                DateTime tDt;
+                if (rawTill.TimeOfDay == TimeSpan.Zero)
                 {
-                    DateTime tDt;
-                    if (till.Value.TimeOfDay == TimeSpan.Zero)
-                    {
-                        // Если till больше from (клиент уже передал полночь следующего дня) — не накидываем лишние сутки
-                        if (from.HasValue && till.Value.Date > from.Value.Date)
-                            tDt = till.Value.AddTicks(-1);
-                        else
-                            tDt = till.Value.Date.AddDays(1).AddTicks(-1);
-                    }
+                    if (from.HasValue && rawTill.Date > from.Value.DateTime.Date)
+                        tDt = rawTill.AddTicks(-1);
                     else
-                    {
-                        tDt = till.Value;
-                    }
-
-                    endDate = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
+                        tDt = rawTill.Date.AddDays(1).AddTicks(-1);
                 }
                 else
                 {
-                    endDate = DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc);
+                    tDt = rawTill;
                 }
 
-                var defaultCurrency = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault, ct)
+                endDate = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
+            }
+            else
+            {
+                endDate = DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc);
+            }
+
+            var defaultCurrency = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault, ct)
                                       ?? await db.Currencies.AsNoTracking().FirstOrDefaultAsync(ct);
                 var defaultCurrencyId = defaultCurrency?.Id.ToString();
 
@@ -327,11 +328,14 @@ public static class FinanceEndpoints
                 dispCurId = defCur?.Id;
             }
 
-            DateTime date = DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+            DateTime date = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
             string? dateStr = GetStringProperty(root, "date", "Date");
-            if (!string.IsNullOrEmpty(dateStr) && DateTime.TryParse(dateStr, out var parsedDate))
+            if (!string.IsNullOrEmpty(dateStr))
             {
-                date = DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc);
+                if (DateTimeOffset.TryParse(dateStr, out var dto))
+                    date = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
+                else if (DateTime.TryParse(dateStr, out var parsedDate))
+                    date = DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc);
             }
 
             string rawType = GetStringProperty(root, "fundsSlipType", "FundsSlipType", "billType", "BillType", "slipType", "SlipType", "type", "Type") ?? "FundsOpening";
@@ -441,7 +445,7 @@ public static class FinanceEndpoints
         financeGroup.MapPost("/slips", saveSlipHandler);
         financeGroup.MapPut("/slips/{id}", saveSlipHandler);
 
-        financeGroup.MapGet("/slips/count", async (DateTime? from, DateTime? till, string? depositoryId, MermerDbContext db, CancellationToken ct) =>
+        financeGroup.MapGet("/slips/count", async (DateTimeOffset? from, DateTimeOffset? till, string? depositoryId, MermerDbContext db, CancellationToken ct) =>
         {
             var query = db.FundsSlips.AsNoTracking().Where(s => !s.IsDisabled);
 
@@ -451,26 +455,16 @@ public static class FinanceEndpoints
 
             if (from.HasValue && from.Value.Year > 2000)
             {
-                var fUtc = DateTime.SpecifyKind(from.Value, DateTimeKind.Utc);
+                var fUtc = DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc);
                 query = query.Where(s => s.Date >= fUtc);
             }
 
             if (till.HasValue && till.Value.Year < 2099)
             {
-                DateTime tDt;
-                if (till.Value.TimeOfDay == TimeSpan.Zero)
-                {
-                    // Если from и till одинаковые (один день) — берем до конца этого дня.
-                    // Если till больше from (клиент уже передал полночь следующего дня) — не прибавляем лишний день!
-                    if (from.HasValue && till.Value.Date > from.Value.Date)
-                        tDt = till.Value.AddTicks(-1);
-                    else
-                        tDt = till.Value.Date.AddDays(1).AddTicks(-1);
-                }
-                else
-                {
-                    tDt = till.Value;
-                }
+                var rawTill = till.Value.DateTime;
+                DateTime tDt = (rawTill.TimeOfDay == TimeSpan.Zero)
+                    ? (from.HasValue && rawTill.Date > from.Value.DateTime.Date ? rawTill.AddTicks(-1) : rawTill.Date.AddDays(1).AddTicks(-1))
+                    : rawTill;
 
                 var tUtc = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
                 query = query.Where(s => s.Date <= tUtc);
@@ -487,7 +481,7 @@ public static class FinanceEndpoints
 
         financeGroup.MapGet("/slips/facets", async (string? fields, MermerDbContext db, CancellationToken ct) =>
         {
-            var today = DateTime.Today; // 18.11.2026
+            var today = DateTime.UtcNow.Date;
             var todayStart = DateTime.SpecifyKind(today, DateTimeKind.Utc);
             var tomorrowStart = todayStart.AddDays(1);
             var yesterdayStart = todayStart.AddDays(-1);
@@ -600,7 +594,7 @@ public static class FinanceEndpoints
         billsGroup.MapPost("", saveSlipHandler);
         billsGroup.MapPut("/{id}", saveSlipHandler);
 
-        billsGroup.MapGet("/count", async (DateTime? from, DateTime? till, string? depositoryId, string? partnerId, MermerDbContext db, CancellationToken ct) =>
+        billsGroup.MapGet("/count", async (DateTimeOffset? from, DateTimeOffset? till, string? depositoryId, string? partnerId, MermerDbContext db, CancellationToken ct) =>
         {
             // Убираем !s.IsDisabled, чтобы удаленные записи учитывались так же, как в общем списке
             var query = db.FundsSlips.AsNoTracking();
@@ -612,25 +606,16 @@ public static class FinanceEndpoints
 
             if (from.HasValue && from.Value.Year > 2000)
             {
-                var fUtc = DateTime.SpecifyKind(from.Value, DateTimeKind.Utc);
+                var fUtc = DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc);
                 query = query.Where(s => s.Date >= fUtc);
             }
 
             if (till.HasValue && till.Value.Year < 2099)
             {
-                DateTime tDt;
-                if (till.Value.TimeOfDay == TimeSpan.Zero)
-                {
-                    // Если till больше from (клиент уже передал полночь следующего дня) — не накидываем лишние сутки!
-                    if (from.HasValue && till.Value.Date > from.Value.Date)
-                        tDt = till.Value.AddTicks(-1);
-                    else
-                        tDt = till.Value.Date.AddDays(1).AddTicks(-1);
-                }
-                else
-                {
-                    tDt = till.Value;
-                }
+                var rawTill = till.Value.DateTime;
+                DateTime tDt = (rawTill.TimeOfDay == TimeSpan.Zero)
+                    ? (from.HasValue && rawTill.Date > from.Value.DateTime.Date ? rawTill.AddTicks(-1) : rawTill.Date.AddDays(1).AddTicks(-1))
+                    : rawTill;
 
                 var tUtc = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
                 query = query.Where(s => s.Date <= tUtc);
@@ -654,7 +639,7 @@ public static class FinanceEndpoints
 
         billsGroup.MapGet("/facets", async (string? fields, MermerDbContext db, CancellationToken ct) =>
         {
-            var today = DateTime.Today;
+            var today = DateTime.UtcNow.Date;
             var todayStart = DateTime.SpecifyKind(today, DateTimeKind.Utc);
             var tomorrowStart = todayStart.AddDays(1);
             var yesterdayStart = todayStart.AddDays(-1);
@@ -768,11 +753,10 @@ public static class FinanceEndpoints
         {
             var (groups, tags) = await GetGlobalGroupsAndTagsAsync(db, ct);
 
-            var todayLocal = DateTime.Today;
-            var todayUtc = DateTime.SpecifyKind(todayLocal, DateTimeKind.Utc);
-            var weekStart = DateTime.SpecifyKind(todayLocal.AddDays(-7), DateTimeKind.Utc);
-            var monthStart = new DateTime(todayLocal.Year, todayLocal.Month, 1, 0, 0, 0, DateTimeKind.Utc);
-            var yearStart = new DateTime(todayLocal.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            var todayUtc = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
+            var weekStart = todayUtc.AddDays(-7);
+            var monthStart = new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+            var yearStart = new DateTime(todayUtc.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc);
 
             // Подсчет переводов с любым расхождением сумм отправлено/получено (включая удаленные)
             var countConflicted = await db.FundsTransfers
@@ -806,19 +790,20 @@ public static class FinanceEndpoints
             });
         });
 
-        transferGroup.MapGet("/count", async (HttpRequest req, DateTime? from, DateTime? till, string? sourceDepositoryId, string? destinationDepositoryId, MermerDbContext db, CancellationToken ct) =>
+        transferGroup.MapGet("/count", async (HttpRequest req, DateTimeOffset? from, DateTimeOffset? till, string? sourceDepositoryId, string? destinationDepositoryId, MermerDbContext db, CancellationToken ct) =>
         {
             var query = db.FundsTransfers.AsNoTracking();
 
             if (from.HasValue && from.Value.Year > 2000)
             {
-                var fUtc = DateTime.SpecifyKind(from.Value, DateTimeKind.Utc);
+                var fUtc = DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc);
                 query = query.Where(t => t.Date >= fUtc);
             }
 
             if (till.HasValue && till.Value.Year < 2099)
             {
-                var tDt = till.Value.TimeOfDay == TimeSpan.Zero ? till.Value.Date.AddDays(1).AddTicks(-1) : till.Value;
+                var rawTill = till.Value.DateTime;
+                var tDt = rawTill.TimeOfDay == TimeSpan.Zero ? rawTill.Date.AddDays(1).AddTicks(-1) : rawTill;
                 var tUtc = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
                 query = query.Where(t => t.Date <= tUtc);
             }
@@ -847,30 +832,22 @@ public static class FinanceEndpoints
             return Results.Ok(new { count });
         });
 
-        transferGroup.MapGet("", async (HttpRequest req, DateTime? from, DateTime? till, string? sourceDepositoryId, string? destinationDepositoryId, int? limit, int? offset, MermerDbContext db, CancellationToken ct) =>
+        transferGroup.MapGet("", async (HttpRequest req, DateTimeOffset? from, DateTimeOffset? till, string? sourceDepositoryId, string? destinationDepositoryId, int? limit, int? offset, MermerDbContext db, CancellationToken ct) =>
         {
             int take = limit.HasValue ? Math.Clamp(limit.Value, 1, 10000) : 1000;
             int skip = offset.GetValueOrDefault(0);
 
             var startDate = from.HasValue && from.Value.Year > 2000
-                ? DateTime.SpecifyKind(from.Value, DateTimeKind.Utc)
-                : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
+    ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
+    : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
             DateTime endDate;
             if (till.HasValue && till.Value.Year < 2099)
             {
-                DateTime tDt;
-                if (till.Value.TimeOfDay == TimeSpan.Zero)
-                {
-                    if (from.HasValue && till.Value.Date > from.Value.Date)
-                        tDt = till.Value.AddTicks(-1);
-                    else
-                        tDt = till.Value.Date.AddDays(1).AddTicks(-1);
-                }
-                else
-                {
-                    tDt = till.Value;
-                }
+                var rawTill = till.Value.DateTime;
+                DateTime tDt = (rawTill.TimeOfDay == TimeSpan.Zero)
+                    ? (from.HasValue && rawTill.Date > from.Value.DateTime.Date ? rawTill.AddTicks(-1) : rawTill.Date.AddDays(1).AddTicks(-1))
+                    : rawTill;
 
                 endDate = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
             }
@@ -1030,10 +1007,15 @@ public static class FinanceEndpoints
             string? dispCurStr = GetStringProperty(root, "displayCurrencyId", "DisplayCurrencyId", "currencyId", "CurrencyId");
             Guid? dispCurId = Guid.TryParse(dispCurStr, out var pCur) ? pCur : null;
 
-            DateTime date = DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+            DateTime date = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
             string? dateStr = GetStringProperty(root, "date", "Date");
-            if (!string.IsNullOrEmpty(dateStr) && DateTime.TryParse(dateStr, out var pDate))
-                date = DateTime.SpecifyKind(pDate, DateTimeKind.Utc);
+            if (!string.IsNullOrEmpty(dateStr))
+            {
+                if (DateTimeOffset.TryParse(dateStr, out var dto))
+                    date = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
+                else if (DateTime.TryParse(dateStr, out var pDate))
+                    date = DateTime.SpecifyKind(pDate, DateTimeKind.Utc);
+            }
 
             var tagsList = ExtractTagsFromRawJson(root);
 
@@ -1120,13 +1102,13 @@ public static class FinanceEndpoints
         // =========================================================================
         var registryGroup = routes.MapGroup("/api/finance/registeries").WithTags("DailyFundsRegistries");
 
-        registryGroup.MapGet("", async (DateTime? from, DateTime? till, string? depositoryId, int? limit, int? offset, MermerDbContext db, CancellationToken ct) =>
+        registryGroup.MapGet("", async (DateTimeOffset? from, DateTimeOffset? till, string? depositoryId, int? limit, int? offset, MermerDbContext db, CancellationToken ct) =>
         {
             int take = limit.HasValue ? Math.Clamp(limit.Value, 1, 10000) : 5000;
             int skip = offset.GetValueOrDefault(0);
 
             var startDate = from.HasValue && from.Value.Year > 2000
-                ? DateTime.SpecifyKind(from.Value, DateTimeKind.Utc)
+                ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
                 : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
             DateTime endDate;
@@ -1136,13 +1118,13 @@ public static class FinanceEndpoints
                 if (till.Value.TimeOfDay == TimeSpan.Zero)
                 {
                     if (from.HasValue && till.Value.Date > from.Value.Date)
-                        tDt = till.Value.AddTicks(-1);
+                        tDt = till.Value.DateTime.AddTicks(-1);
                     else
-                        tDt = till.Value.Date.AddDays(1).AddTicks(-1);
+                        tDt = till.Value.DateTime.AddDays(1).AddTicks(-1);
                 }
                 else
                 {
-                    tDt = till.Value;
+                    tDt = till.Value.DateTime;
                 }
                 endDate = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
             }
@@ -1209,13 +1191,13 @@ public static class FinanceEndpoints
             return Results.Ok(result);
         });
 
-        registryGroup.MapGet("/count", async (DateTime? from, DateTime? till, string? depositoryId, MermerDbContext db, CancellationToken ct) =>
+        registryGroup.MapGet("/count", async (DateTimeOffset? from, DateTimeOffset? till, string? depositoryId, MermerDbContext db, CancellationToken ct) =>
         {
             var query = db.DailyFundsRegisteries.AsNoTracking().Where(r => !r.IsDisabled);
 
             if (from.HasValue && from.Value.Year > 2000)
             {
-                var fUtc = DateTime.SpecifyKind(from.Value, DateTimeKind.Utc);
+                var fUtc = DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc);
                 query = query.Where(r => r.Date >= fUtc);
             }
 
@@ -1225,13 +1207,13 @@ public static class FinanceEndpoints
                 if (till.Value.TimeOfDay == TimeSpan.Zero)
                 {
                     if (from.HasValue && till.Value.Date > from.Value.Date)
-                        tDt = till.Value.AddTicks(-1);
+                        tDt = till.Value.DateTime.AddTicks(-1);
                     else
-                        tDt = till.Value.Date.AddDays(1).AddTicks(-1);
+                        tDt = till.Value.DateTime.AddDays(1).AddTicks(-1);
                 }
                 else
                 {
-                    tDt = till.Value;
+                    tDt = till.Value.DateTime;
                 }
                 var tUtc = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
                 query = query.Where(r => r.Date <= tUtc);
@@ -1246,7 +1228,7 @@ public static class FinanceEndpoints
 
         registryGroup.MapGet("/facets", async (HttpContext context, MermerDbContext db, CancellationToken ct) =>
         {
-            var today = DateTime.Today;
+            var today = DateTime.UtcNow.Date;
             var todayStart = DateTime.SpecifyKind(today, DateTimeKind.Utc);
             var tomorrowStart = todayStart.AddDays(1);
             var yesterdayStart = todayStart.AddDays(-1);
@@ -1360,10 +1342,15 @@ public static class FinanceEndpoints
             string? userIdStr = GetStringProperty(root, "userId", "UserId");
             Guid? userId = Guid.TryParse(userIdStr, out var pUser) ? pUser : null;
 
-            DateTime date = DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+            DateTime date = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
             string? dateStr = GetStringProperty(root, "date", "Date");
-            if (!string.IsNullOrEmpty(dateStr) && DateTime.TryParse(dateStr, out var pDate))
-                date = DateTime.SpecifyKind(pDate, DateTimeKind.Utc);
+            if (!string.IsNullOrEmpty(dateStr))
+            {
+                if (DateTimeOffset.TryParse(dateStr, out var dto))
+                    date = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
+                else if (DateTime.TryParse(dateStr, out var pDate))
+                    date = DateTime.SpecifyKind(pDate, DateTimeKind.Utc);
+            }
 
             var tagsList = ExtractTagsFromRawJson(root);
             string groupName = GetStringProperty(root, "group", "Group", "groupName", "GroupName") ?? "";
@@ -1461,15 +1448,23 @@ public static class FinanceEndpoints
         // =========================================================================
         // 8. ЖУРНАЛ ДВИЖЕНИЯ ДЕНЕЖНЫХ СРЕДСТВ
         // =========================================================================
-        routes.MapGet("/api/finance/actions/count", async (DateTime? from, DateTime? till, bool? isCompleted, HttpRequest req, MermerDbContext db, CancellationToken ct) =>
+        routes.MapGet("/api/finance/actions/count", async (DateTimeOffset? from, DateTimeOffset? till, bool? isCompleted, HttpRequest req, MermerDbContext db, CancellationToken ct) =>
         {
-            var startDate = from.HasValue
-    ? DateTime.SpecifyKind(from.Value, DateTimeKind.Utc)
+            var startDate = from.HasValue && from.Value.Year > 2000
+    ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
     : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
-            var endDate = till.HasValue
-                ? DateTime.SpecifyKind(till.Value.TimeOfDay == TimeSpan.Zero ? till.Value.Date.AddDays(1).AddTicks(-1) : till.Value, DateTimeKind.Utc)
-                : DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc);
+            DateTime endDate;
+            if (till.HasValue && till.Value.Year < 2099)
+            {
+                var rawTill = till.Value.DateTime;
+                var tDt = rawTill.TimeOfDay == TimeSpan.Zero ? rawTill.Date.AddDays(1).AddTicks(-1) : rawTill;
+                endDate = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
+            }
+            else
+            {
+                endDate = DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc);
+            }
 
             bool? completedFilter = isCompleted;
             if (!completedFilter.HasValue && req.Query.ContainsKey("isCompleted"))
@@ -1547,16 +1542,24 @@ public static class FinanceEndpoints
             return Results.Ok(new { count = slipsCount + expenseCount + transfersCount + invoicesCount });
         }).WithTags("FundsActions");
 
-        routes.MapGet("/api/finance/actions", async (DateTime? from, DateTime? till, int? limit, HttpRequest req, MermerDbContext db, CancellationToken ct) =>
+        routes.MapGet("/api/finance/actions", async (DateTimeOffset? from, DateTimeOffset? till, int? limit, HttpRequest req, MermerDbContext db, CancellationToken ct) =>
         {
             int take = limit.HasValue ? Math.Clamp(limit.Value, 1, 50000) : 10000;
-            var startDate = from.HasValue
-                ? DateTime.SpecifyKind(from.Value, DateTimeKind.Utc)
-                : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
+            var startDate = from.HasValue && from.Value.Year > 2000
+    ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
+    : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
-            var endDate = till.HasValue
-                ? DateTime.SpecifyKind(till.Value.TimeOfDay == TimeSpan.Zero ? till.Value.Date.AddDays(1).AddTicks(-1) : till.Value, DateTimeKind.Utc)
-                : DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc);
+            DateTime endDate;
+            if (till.HasValue && till.Value.Year < 2099)
+            {
+                var rawTill = till.Value.DateTime;
+                var tDt = rawTill.TimeOfDay == TimeSpan.Zero ? rawTill.Date.AddDays(1).AddTicks(-1) : rawTill;
+                endDate = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
+            }
+            else
+            {
+                endDate = DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc);
+            }
 
             bool? completedFilter = null;
             if (req.Query.ContainsKey("isCompleted") && bool.TryParse(req.Query["isCompleted"], out var parsedBool))
@@ -1924,16 +1927,16 @@ public static class FinanceEndpoints
         // =========================================================================
         var balancesGroup = routes.MapGroup("/api/finance/balances").WithTags("FundsBalances");
 
-        balancesGroup.MapGet("/bytype", async (string? depositoryId, DateTime? from, DateTime? till, MermerDbContext db, CancellationToken ct) =>
+        balancesGroup.MapGet("/bytype", async (string? depositoryId, DateTimeOffset? from, DateTimeOffset? till, MermerDbContext db, CancellationToken ct) =>
         {
             bool isAllTime = !from.HasValue || from.Value.Year <= 2000;
 
             DateTime start = !isAllTime
-                ? DateTime.SpecifyKind(from!.Value.Date, DateTimeKind.Utc)
+                ? DateTime.SpecifyKind(from!.Value.DateTime.Date, DateTimeKind.Utc)
                 : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
             DateTime end = till.HasValue && till.Value.Year < 2099
-                ? DateTime.SpecifyKind(till.Value.Date.AddDays(1), DateTimeKind.Utc)
+                ? DateTime.SpecifyKind(till.Value.DateTime.Date.AddDays(1), DateTimeKind.Utc)
                 : DateTime.SpecifyKind(new DateTime(2099, 12, 31), DateTimeKind.Utc);
 
             var depGuids = new List<Guid>();
@@ -2084,8 +2087,12 @@ public static class FinanceEndpoints
             return Results.Ok(result);
         });
 
-        balancesGroup.MapGet("/todate", async (string? depositoryId, DateTime date, MermerDbContext db, CancellationToken ct) =>
+        balancesGroup.MapGet("/todate", async (string? depositoryId, DateTimeOffset? date, MermerDbContext db, CancellationToken ct) =>
         {
+            DateTime targetDate = date.HasValue
+                ? DateTime.SpecifyKind(date.Value.DateTime, DateTimeKind.Utc)
+                : DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+
             Guid depGuid = Guid.Empty;
             if (!string.IsNullOrEmpty(depositoryId) && Guid.TryParse(depositoryId, out var parsedGuid) && parsedGuid != Guid.Empty)
             {
@@ -2162,7 +2169,7 @@ public static class FinanceEndpoints
             await using var conn = new NpgsqlConnection(connStr);
             var res = await conn.QueryFirstOrDefaultAsync<FundsBalanceDto>(new CommandDefinition(
                 sql,
-                new { dep = depGuid, dt = date, defCurId = defaultCurrencyId },
+                new { dep = depGuid, dt = targetDate, defCurId = defaultCurrencyId },
                 cancellationToken: ct));
 
             return Results.Ok(res ?? new FundsBalanceDto { DepositoryId = depositoryId });

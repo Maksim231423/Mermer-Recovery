@@ -214,6 +214,8 @@ app.MapLicensingEndpoints();
 app.MapReportEndpoints();
 app.MapOfficeEndpoints();
 app.MapWarehouseEndpoints();
+app.MapSystemEndpoints();
+
 
 app.Run();
 

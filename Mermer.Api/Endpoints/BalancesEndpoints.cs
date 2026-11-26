@@ -17,19 +17,24 @@ public static class BalancesEndpoints
         var group = app.MapGroup("/api/balances").WithTags("Balances");
 
         group.MapGet("/by-date", async (
-            DateTime date,
-            string? warehouseIds,
-            string? displayCurrencyId,
-            string? stockIds,
-            string? priceGroup,
-            IStockBalancesRepository repo,
-            CancellationToken ct) =>
+    DateTimeOffset? date,
+    string? warehouseIds,
+    string? displayCurrencyId,
+    string? stockIds,
+    string? priceGroup,
+    IStockBalancesRepository repo,
+    CancellationToken ct) =>
         {
             var warehouses = SplitCsv(warehouseIds);
             var stocks = SplitCsv(stockIds);
 
+            // Извлекаем настенную дату без сдвига пояса
+            DateTime targetDate = date.HasValue
+                ? DateTime.SpecifyKind(date.Value.DateTime, DateTimeKind.Utc)
+                : DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+
             var report = await repo.GetByDateAndWarehousesAsync(
-                date,
+                targetDate,
                 warehouses,
                 displayCurrencyId,
                 stocks,
@@ -44,18 +49,23 @@ public static class BalancesEndpoints
             "Supports price group (retail / wholesale / custom) and display currency.");
 
         group.MapGet("/stock/{stockId}", async (
-            string stockId,
-            DateTime? date,
-            string? warehouseIds,
-            IStockBalancesRepository repo,
-            CancellationToken ct) =>
+    string stockId,
+    DateTimeOffset? date,
+    string? warehouseIds,
+    IStockBalancesRepository repo,
+    CancellationToken ct) =>
         {
             var warehouses = SplitCsv(warehouseIds)?.ToArray();
+            DateTime targetDate = date.HasValue
+                ? DateTime.SpecifyKind(date.Value.DateTime, DateTimeKind.Utc)
+                : DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+
             var balances = await repo.GetAsync(
                 stockId,
-                date ?? DateTime.UtcNow,
+                targetDate,
                 warehouses,
                 ct);
+
             return Results.Ok(balances);
         })
         .WithName("BalancesByStock")
@@ -77,19 +87,28 @@ public static class BalancesEndpoints
         .WithName("BalancesByWarehouse");
 
         group.MapGet("/by-type", async (
-            string stockId,
-            string warehouseIds,
-            DateTime dateFrom,
-            DateTime dateTill,
-            bool? aggregate,
-            IStockBalancesRepository repo,
-            CancellationToken ct) =>
+    string stockId,
+    string warehouseIds,
+    DateTimeOffset? dateFrom,
+    DateTimeOffset? dateTill,
+    bool? aggregate,
+    IStockBalancesRepository repo,
+    CancellationToken ct) =>
         {
             var warehouses = SplitCsv(warehouseIds)?.ToArray() ?? Array.Empty<string>();
             if (warehouses.Length == 0)
                 return Results.BadRequest(new { error = "Provide at least one warehouse id in 'warehouseIds' (csv)." });
 
-            var rows = await repo.GetByTypeAsync(warehouses, stockId, dateFrom, dateTill, aggregate ?? false, ct);
+            DateTime df = dateFrom.HasValue
+                ? DateTime.SpecifyKind(dateFrom.Value.DateTime, DateTimeKind.Utc)
+                : DateTime.SpecifyKind(DateTime.UtcNow.Date.AddMonths(-1), DateTimeKind.Utc);
+
+            DateTime dt = dateTill.HasValue
+                ? DateTime.SpecifyKind(dateTill.Value.DateTime, DateTimeKind.Utc)
+                : DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc);
+
+            var rows = await repo.GetByTypeAsync(warehouses, stockId, df, dt, aggregate ?? false, ct);
+
             return Results.Ok(rows);
         })
         .WithName("BalancesByType")

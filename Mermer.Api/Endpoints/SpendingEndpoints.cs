@@ -234,10 +234,15 @@ public static class SpendingEndpoints
 
             Guid? userId = Guid.TryParse(GetStringProp(root, "userId", "UserId"), out var uG) ? uG : null;
 
+            DateTime date = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
             string? dateStr = GetStringProp(root, "date", "Date");
-            DateTime date = !string.IsNullOrEmpty(dateStr) && DateTime.TryParse(dateStr, out var parsedDate)
-                ? DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc)
-                : DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+            if (!string.IsNullOrEmpty(dateStr))
+            {
+                if (DateTimeOffset.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                    date = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
+                else if (DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                    date = DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc);
+            }
 
             var tagsList = ExtractTagsFromRawJson(root);
             string groupName = GetStringProp(root, "group", "Group", "groupName", "GroupName") ?? "";
@@ -356,16 +361,16 @@ public static class SpendingEndpoints
         // 6. ФАСЕТЫ
         group.MapGet("/facets", async (string? fields, MermerDbContext db, CancellationToken ct) =>
         {
-            var today = DateTime.Today;
-            var todayStart = DateTime.SpecifyKind(today, DateTimeKind.Utc);
+            var todayUtc = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
+            var todayStart = todayUtc;
             var tomorrowStart = todayStart.AddDays(1);
             var yesterdayStart = todayStart.AddDays(-1);
 
-            int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
-            var weekStart = DateTime.SpecifyKind(today.AddDays(-1 * diff), DateTimeKind.Utc);
+            int diff = (7 + ((int)todayUtc.DayOfWeek - (int)DayOfWeek.Monday)) % 7;
+            var weekStart = todayUtc.AddDays(-diff);
             var pastWeekStart = weekStart.AddDays(-7);
 
-            var monthStart = DateTime.SpecifyKind(new DateTime(today.Year, today.Month, 1), DateTimeKind.Utc);
+            var monthStart = new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc);
             var pastMonthStart = monthStart.AddMonths(-1);
 
             var baseQuery = db.ExpenseSlips.AsNoTracking().Where(s => !s.IsDisabled);
@@ -512,14 +517,16 @@ public static class SpendingEndpoints
     #region Helpers
     private static DateTime ParseCleanDate(string raw)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+        if (string.IsNullOrWhiteSpace(raw)) return DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
         raw = raw.Replace(" ", "+").Trim();
 
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+            return DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
+
         if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
-        {
             return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
-        }
-        return DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
+
+        return DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
     }
 
     private static DateTime ParseSafeFilterDate(string raw, bool isTill = false, string? fromRaw = null)
@@ -529,13 +536,46 @@ public static class SpendingEndpoints
                           : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
         raw = raw.Replace(" ", "+").Trim();
-        if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        DateTime dt;
+        bool parsed = false;
+
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+        {
+            dt = dto.DateTime;
+            parsed = true;
+        }
+        else if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtParsed))
+        {
+            dt = dtParsed;
+            parsed = true;
+        }
+        else
+        {
+            dt = default;
+        }
+
+        if (parsed)
         {
             if (isTill && dt.TimeOfDay == TimeSpan.Zero)
             {
-                if (!string.IsNullOrWhiteSpace(fromRaw) &&
-                    DateTime.TryParse(fromRaw.Replace(" ", "+").Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDt) &&
-                    dt.Date > fDt.Date)
+                DateTime fDt = default;
+                bool fromParsed = false;
+                if (!string.IsNullOrWhiteSpace(fromRaw))
+                {
+                    var fClean = fromRaw.Replace(" ", "+").Trim();
+                    if (DateTimeOffset.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDto))
+                    {
+                        fDt = fDto.DateTime;
+                        fromParsed = true;
+                    }
+                    else if (DateTime.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDtParsed))
+                    {
+                        fDt = fDtParsed;
+                        fromParsed = true;
+                    }
+                }
+
+                if (fromParsed && dt.Date > fDt.Date)
                 {
                     dt = dt.AddTicks(-1);
                 }

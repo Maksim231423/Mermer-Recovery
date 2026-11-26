@@ -1,19 +1,26 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using Mermer.Data.Postgres;
+using Mermer.Data.Postgres.Entities;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Mermer.Data.Postgres;
-using Mermer.Data.Postgres.Entities;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mermer.Api.Endpoints;
 
 public static class RolesEndpoints
 {
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = null,
+        PropertyNameCaseInsensitive = true
+    };
     public static IEndpointRouteBuilder MapRolesEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/roles").WithTags("Roles");
@@ -22,15 +29,17 @@ public static class RolesEndpoints
         group.MapGet("/", async (MermerDbContext db, CancellationToken ct) =>
         {
             var roles = await db.Roles.AsNoTracking().Where(r => !r.IsDisabled).ToListAsync(ct);
-            return Results.Ok(roles.Select(r => new RoleDto
+            var result = roles.Select(r => new RoleDto
             {
                 Id = r.Id.ToString(),
-                Name = r.Name,
-                Description = r.Description,
+                Name = r.Name ?? string.Empty,
+                Description = r.Description ?? string.Empty,
                 IsDisabled = r.IsDisabled,
                 Authorizations = r.Authorizations,
                 AccountPrivileges = r.AccountPrivileges
-            }));
+            });
+
+            return Results.Json(result, JsonOptions);
         });
 
         // 2. GET /api/roles/{id}
@@ -41,15 +50,15 @@ public static class RolesEndpoints
             var r = await db.Roles.AsNoTracking().FirstOrDefaultAsync(x => x.Id == gId, ct);
             if (r == null) return Results.NotFound();
 
-            return Results.Ok(new RoleDto
+            return Results.Json(new RoleDto
             {
                 Id = r.Id.ToString(),
-                Name = r.Name,
-                Description = r.Description,
+                Name = r.Name ?? string.Empty,
+                Description = r.Description ?? string.Empty,
                 IsDisabled = r.IsDisabled,
                 Authorizations = r.Authorizations,
                 AccountPrivileges = r.AccountPrivileges
-            });
+            }, JsonOptions);
         });
 
         // 3. POST /api/roles
@@ -67,8 +76,13 @@ public static class RolesEndpoints
                 UpdatedAt = DateTimeOffset.UtcNow
             };
 
-            entity.Authorizations = model.Authorizations ?? new Dictionary<string, int>();
-            entity.AccountPrivileges = model.AccountPrivileges ?? new Dictionary<string, int>();
+            entity.Authorizations = model.Authorizations != null
+                ? new Dictionary<string, int>(model.Authorizations, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+            entity.AccountPrivileges = model.AccountPrivileges != null
+                ? new Dictionary<string, int>(model.AccountPrivileges, StringComparer.OrdinalIgnoreCase)
+                : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
             db.Roles.Add(entity);
             await db.SaveChangesAsync(ct);
@@ -76,7 +90,7 @@ public static class RolesEndpoints
             Console.WriteLine($"[ROLES POST] Создана роль '{entity.Name}' ({entity.Id}), прав: {entity.Authorizations.Count}");
 
             model.Id = entity.Id.ToString();
-            return Results.Ok(model);
+            return Results.Json(model, JsonOptions);
         });
 
         // 4. PUT /api/roles/{id}
@@ -96,8 +110,13 @@ public static class RolesEndpoints
                     CreatedAt = DateTimeOffset.UtcNow,
                     UpdatedAt = DateTimeOffset.UtcNow
                 };
-                entity.Authorizations = model.Authorizations ?? new Dictionary<string, int>();
-                entity.AccountPrivileges = model.AccountPrivileges ?? new Dictionary<string, int>();
+                entity.Authorizations = model.Authorizations != null
+                     ? new Dictionary<string, int>(model.Authorizations, StringComparer.OrdinalIgnoreCase)
+                     : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+
+                entity.AccountPrivileges = model.AccountPrivileges != null
+                    ? new Dictionary<string, int>(model.AccountPrivileges, StringComparer.OrdinalIgnoreCase)
+                    : new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
                 db.Roles.Add(entity);
             }
             else
@@ -113,7 +132,7 @@ public static class RolesEndpoints
 
                 if (model.AccountPrivileges != null)
                 {
-                    entity.AccountPrivileges = model.AccountPrivileges;
+                    entity.AccountPrivileges = new Dictionary<string, int>(model.AccountPrivileges, StringComparer.OrdinalIgnoreCase);
                 }
 
                 entity.UpdatedAt = DateTimeOffset.UtcNow;
@@ -123,7 +142,7 @@ public static class RolesEndpoints
             Console.WriteLine($"[ROLES PUT] Сохранена роль '{entity.Name}' ({entity.Id}), прав в Authorizations: {entity.Authorizations.Count}");
 
             model.Id = entity.Id.ToString();
-            return Results.Ok(model);
+            return Results.Json(model, JsonOptions);
         });
 
         // 5. DELETE /api/roles/{id}
@@ -135,8 +154,9 @@ public static class RolesEndpoints
             if (entity == null) return Results.NotFound();
 
             entity.IsDisabled = true;
+            entity.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
-            return Results.Ok(new { success = true });
+            return Results.NoContent();
         });
 
         return app;
@@ -148,7 +168,7 @@ public static class RolesEndpoints
         public string? Name { get; set; }
         public string? Description { get; set; }
         public bool IsDisabled { get; set; }
-        public Dictionary<string, int>? Authorizations { get; set; } = new();
-        public Dictionary<string, int>? AccountPrivileges { get; set; } = new();
+        public Dictionary<string, int>? Authorizations { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, int>? AccountPrivileges { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     }
 }

@@ -31,6 +31,7 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Enums;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Warehousing;
@@ -77,17 +78,32 @@ public class StockTransferDetailsViewModel :
         if (!string.IsNullOrEmpty(ItemId))
             return;
 
-        if (!string.IsNullOrEmpty(_sourceWarehouseId))
+        if (!string.IsNullOrEmpty(_sourceWarehouseId) && IsAllowedAccount(_sourceWarehouseId))
             Details.WarehouseId = _sourceWarehouseId;
-        if (!string.IsNullOrEmpty(_destinationWarehouseId))
+
+        if (!string.IsNullOrEmpty(_destinationWarehouseId) && IsAllowedAccount(_destinationWarehouseId))
             Details.DestinationWarehouseId = _destinationWarehouseId;
     }
 
     protected override async Task PostLoad()
     {
-        var usedWarehouseIds = new[] { Details.WarehouseId, Details.DestinationWarehouseId }.Distinct();
         await base.PostLoad();
-        Warehouses.Filter = x => !x.IsDisabled || usedWarehouseIds.Contains(x.Id);
+
+        // Если в новом документе оказался запрещенный склад, сбрасываем его
+        if (string.IsNullOrEmpty(ItemId))
+        {
+            if (!IsAllowedAccount(Details.WarehouseId))
+                Details.WarehouseId = Warehouses?.List?.FirstOrDefault(w => !w.IsDisabled && IsAllowedAccount(w.Id))?.Id;
+
+            if (!IsAllowedAccount(Details.DestinationWarehouseId))
+                Details.DestinationWarehouseId = null;
+        }
+
+        var usedWarehouseIds = new[] { Details.WarehouseId, Details.DestinationWarehouseId }.Distinct();
+
+        // Скрываем все запрещенные склады из выпадающих списков
+        Warehouses.Filter = x => (!x.IsDisabled || usedWarehouseIds.Contains(x.Id)) && IsAllowedAccount(x.Id);
+        Warehouses?.RaisePropertyChanged("List");
     }
 
     protected override async Task<bool> OnSaveAsync()
@@ -104,6 +120,17 @@ public class StockTransferDetailsViewModel :
             if (string.IsNullOrEmpty(Details.DestinationWarehouseId))
             {
                 throw new Exception(this["Field '{0}' is required", this["Destination Warehouse"]]);
+            }
+
+            // Проверка прав на выбранные склады
+            if (!IsAllowedAccount(Details.WarehouseId))
+            {
+                throw new Exception("You do not have permission to use the selected source warehouse.");
+            }
+
+            if (!IsAllowedAccount(Details.DestinationWarehouseId))
+            {
+                throw new Exception("You do not have permission to use the selected destination warehouse.");
             }
 
             // 3. Склад-отправитель и склад-получатель не должны совпадать
@@ -177,7 +204,19 @@ public class StockTransferDetailsViewModel :
     return this.Details != null && this.Details.IsCompleted && !this.Details.IsConflicted;
   }
 
-  public ICommand SelectDestinationWarehouseCommand
+    private bool IsAllowedAccount(string accountId)
+    {
+        if (string.IsNullOrEmpty(accountId) || LoginService?.Session == null || LoginService.Session.IsAdmin)
+            return true;
+
+        if (LoginService.Session.Accounts != null && LoginService.Session.Accounts.TryGetValue(accountId, out var level))
+        {
+            return level.HasFlag(AccountAccessLevel.Operate) || level.HasFlag(AccountAccessLevel.Read);
+        }
+        return true;
+    }
+
+    public ICommand SelectDestinationWarehouseCommand
   {
     get
     {

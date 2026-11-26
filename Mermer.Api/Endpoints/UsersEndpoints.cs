@@ -1,19 +1,27 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using Mermer.Data.Postgres;
+using Mermer.Data.Postgres.Entities;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Mermer.Data.Postgres;
-using Mermer.Data.Postgres.Entities;
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mermer.Api.Endpoints;
 
 public static class UsersEndpoints
 {
+
+    private static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        PropertyNamingPolicy = null,
+        PropertyNameCaseInsensitive = true
+    };
+
     public static IEndpointRouteBuilder MapUsersEndpoints(this IEndpointRouteBuilder app)
     {
         var group = app.MapGroup("/api/users").WithTags("Users");
@@ -32,11 +40,11 @@ public static class UsersEndpoints
                     IsDisabled = u.IsDisabled,
                     Description = u.Description,
                     Roles = u.Roles ?? new List<string>(),
-                    AccountPrivileges = new Dictionary<string, int>()
+                    AccountPrivileges = u.AccountPrivileges
                 })
                 .ToListAsync(ct);
 
-            return Results.Ok(users);
+            return Results.Json(users, JsonOptions);
         });
 
         // 2. GET /api/users/{id}
@@ -48,7 +56,7 @@ public static class UsersEndpoints
             var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == gId, ct);
             if (user == null) return Results.NotFound();
 
-            return Results.Ok(new UserDto
+            return Results.Json(new UserDto
             {
                 Id = user.Id.ToString(),
                 Username = user.Username,
@@ -57,8 +65,8 @@ public static class UsersEndpoints
                 IsDisabled = user.IsDisabled,
                 Description = user.Description,
                 Roles = user.Roles ?? new List<string>(),
-                AccountPrivileges = new Dictionary<string, int>()
-            });
+                AccountPrivileges = user.AccountPrivileges
+            }, JsonOptions);
         });
 
         // 3. POST /api/users
@@ -74,12 +82,13 @@ public static class UsersEndpoints
                 Id = userId,
                 Username = model.Username.Trim(),
                 Password = !string.IsNullOrWhiteSpace(model.Password)
-                    ? AuthEndpoints.HashPasswordSha256Base64(model.Password)
-                    : "0DPiKuNIrrVmD8IUCuw1hQxNqZc=", // пароль "admin" по умолчанию
+            ? AuthEndpoints.HashPasswordSha256Base64(model.Password)
+            : "0DPiKuNIrrVmD8IUCuw1hQxNqZc=",
                 IsAdmin = model.IsAdmin,
                 IsDisabled = model.IsDisabled,
                 Description = model.Description,
                 Roles = model.Roles ?? new List<string>(),
+                AccountPrivileges = model.AccountPrivileges ?? new Dictionary<string, int>(), // <-- ДОБАВИТЬ ЭТУ СТРОКУ
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow
             };
@@ -89,7 +98,7 @@ public static class UsersEndpoints
 
             model.Id = entity.Id.ToString();
             model.Password = null;
-            return Results.Ok(model);
+            return Results.Json(model, JsonOptions); // вместо Results.Ok(model)
         });
 
         // 4. PUT /api/users/{id} (Upsert)
@@ -128,11 +137,12 @@ public static class UsersEndpoints
                 {
                     Id = gId,
                     Username = newUsername,
-                    Password = passwordToSave ?? "0DPiKuNIrrVmD8IUCuw1hQxNqZc=", // "admin"
+                    Password = passwordToSave ?? "0DPiKuNIrrVmD8IUCuw1hQxNqZc=",
                     IsAdmin = model.IsAdmin,
                     IsDisabled = model.IsDisabled,
                     Description = model.Description,
                     Roles = model.Roles ?? new List<string>(),
+                    AccountPrivileges = model.AccountPrivileges ?? new Dictionary<string, int>(), // <-- ДОБАВИТЬ ЭТУ СТРОКУ
                     CreatedAt = DateTimeOffset.UtcNow,
                     UpdatedAt = DateTimeOffset.UtcNow
                 };
@@ -148,6 +158,7 @@ public static class UsersEndpoints
                 entity.IsDisabled = model.IsDisabled;
                 entity.Description = model.Description;
                 entity.Roles = model.Roles ?? new List<string>();
+                entity.AccountPrivileges = model.AccountPrivileges ?? new Dictionary<string, int>();
                 entity.UpdatedAt = DateTimeOffset.UtcNow;
 
                 if (!string.IsNullOrEmpty(passwordToSave))
@@ -160,7 +171,7 @@ public static class UsersEndpoints
 
             model.Id = entity.Id.ToString();
             model.Password = null;
-            return Results.Ok(model);
+            return Results.Json(model, JsonOptions); // вместо Results.Ok(model)
         });
 
         // 5. DELETE /api/users/{id}

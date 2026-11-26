@@ -19,6 +19,8 @@ using System;
 using System.Collections.Generic;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
+using System.Linq;
+using Mermer.Authorization.Services;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Finance.DailyRegistery;
@@ -28,21 +30,23 @@ public class DailyFundsRegisteriesListViewModel :
 {
   private readonly IReadOnlyListAuthorizer<FundsBalance> _balanceAuthorizer;
   private bool _canViewBalance;
-
-  public DailyFundsRegisteriesListViewModel(
+    private readonly ILoginService _loginService;
+    public DailyFundsRegisteriesListViewModel(
     IMvxMessenger messenger,
     Reference<Depository> depositories,
     IDailyFundsRegisteriesRepository repository,
     IListAuthorizer<DailyFundsRegistery> authorizer,
     IReadOnlyListAuthorizer<FundsBalance> balanceAuthorizer,
     IMvxNavigationService navigationService,
-    IUserInteractionService userInteractionService)
-    : base(messenger, (IRepository<DailyFundsRegistery>) repository, authorizer, depositories, navigationService, userInteractionService)
-  {
-    this._balanceAuthorizer = balanceAuthorizer;
-  }
+    IUserInteractionService userInteractionService,
+    ILoginService loginService)
+    : base(messenger, (IRepository<DailyFundsRegistery>)repository, authorizer, depositories, navigationService, userInteractionService)
+    {
+        this._balanceAuthorizer = balanceAuthorizer;
+        this._loginService = loginService;
+    }
 
-  public bool CanViewBalance
+    public bool CanViewBalance
   {
     get => this._canViewBalance;
     set => this.SetProperty<bool>(ref this._canViewBalance, value, nameof (CanViewBalance));
@@ -62,17 +66,26 @@ public class DailyFundsRegisteriesListViewModel :
     return base.PreLoad();
   }
 
+    protected override async Task PostLoad()
+    {
+        await base.PostLoad();
 
-  protected override async Task<IEnumerable<DailyFundsRegistery>> GetFilteredListAsync(
-    ListFilter filter)
-  {
-    return (IEnumerable<DailyFundsRegistery>) await ((IDailyFundsRegisteriesRepository) this.Repository).GetAsync(Array.Empty<Expression<Func<DailyFundsRegistery, bool>>>());
-  }
+        if (this.Depositories != null)
+        {
+            this.Depositories.Filter = d => !d.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, d.Id);
+            this.Depositories.RaisePropertyChanged("List");
+        }
+    }
 
-  protected override async Task<IEnumerable<DailyFundsRegistery>> GetFilteredListByDateAsync(
-    DateTime from,
-    DateTime till)
-  {
-    return (IEnumerable<DailyFundsRegistery>) await ((IDailyFundsRegisteriesRepository) this.Repository).GetAsync((Expression<Func<DailyFundsRegistery, bool>>) (x => x.Date >= from && x.Date < till));
-  }
+    protected override async Task<IEnumerable<DailyFundsRegistery>> GetFilteredListAsync(ListFilter filter)
+    {
+        var raw = await ((IDailyFundsRegisteriesRepository)this.Repository).GetAsync(Array.Empty<Expression<Func<DailyFundsRegistery, bool>>>());
+        return this.ApplySecurityFilter(raw);
+    }
+
+    protected override async Task<IEnumerable<DailyFundsRegistery>> GetFilteredListByDateAsync(DateTime from, DateTime till)
+    {
+        var raw = await ((IDailyFundsRegisteriesRepository)this.Repository).GetAsync((Expression<Func<DailyFundsRegistery, bool>>)(x => x.Date >= from && x.Date < till));
+        return this.ApplySecurityFilter(raw);
+    }
 }

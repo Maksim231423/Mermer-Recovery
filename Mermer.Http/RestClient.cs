@@ -15,7 +15,9 @@ public class RestClient
     {
         TypeNameHandling = TypeNameHandling.Auto,
         NullValueHandling = NullValueHandling.Ignore,
-        MissingMemberHandling = MissingMemberHandling.Ignore
+        MissingMemberHandling = MissingMemberHandling.Ignore,
+        DateTimeZoneHandling = DateTimeZoneHandling.RoundtripKind,
+        DateParseHandling = DateParseHandling.DateTime
     };
 
     public RestClient(HttpClient httpClient) => this.HttpClient = httpClient;

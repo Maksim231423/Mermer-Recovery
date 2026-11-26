@@ -13,7 +13,9 @@ using Mermer.Licensing.Client;
 using Mermer.Licensing.Client.Models;
 using Mermer.Services;
 using Mermer.Ui.Core;
+using Mermer.Ui.Core.Pc.Services;
 using Mermer.Ui.Core.Pc.Tools;
+using Mermer.Ui.Core.Services;
 using Mermer.Ui.Pc.Reports.Helpers;
 using Mermer.Ui.Pc.Services;
 using Microsoft.Extensions.Configuration;
@@ -210,6 +212,10 @@ public class Setup : MvxWpfSetup
                     .SingleInstance();
         builder.RegisterType<ApiAggregatedReportsRepository>().As<Mermer.Reporting.Services.IAggregatedReportsRepository>().SingleInstance();
         builder.RegisterType<ApiRevenueReportsRepository>().As<Mermer.Reporting.Services.IRevenueReportsRepository>().SingleInstance();
+
+        builder.RegisterType<AppUpdateService>()
+       .As<IAppUpdateService>()
+       .SingleInstance();
 
         builder.RegisterType<FluentValidation.Resources.LanguageManager>().As<FluentValidation.Resources.ILanguageManager>().SingleInstance();
         builder.RegisterAssemblyTypes(GetType().Assembly).Where(t => t.Name.EndsWith("Service")).AsImplementedInterfaces();

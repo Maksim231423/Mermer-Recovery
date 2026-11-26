@@ -41,7 +41,7 @@ public static class StockRevisionsEndpoints
 
             if (!string.IsNullOrEmpty(tillStr))
             {
-                var endDate = ParseSafeFilterOffset(tillStr, isTill: true);
+                var endDate = ParseSafeFilterOffset(tillStr, isTill: true, fromRaw: fromStr);
                 query = query.Where(r => r.Date <= endDate);
             }
 
@@ -101,7 +101,7 @@ public static class StockRevisionsEndpoints
             string? tillStr = req.Query["till"].FirstOrDefault();
             if (!string.IsNullOrEmpty(tillStr))
             {
-                var endDate = ParseSafeFilterOffset(tillStr, isTill: true);
+                var endDate = ParseSafeFilterOffset(tillStr, isTill: true, fromRaw: fromStr);
                 query = query.Where(r => r.Date <= endDate);
             }
 
@@ -267,12 +267,14 @@ public static class StockRevisionsEndpoints
                 finishDate = ParseCleanDateOffset(finishDateStr);
             }
 
-            // СТАЛО:
-            DateTimeOffset date = new DateTimeOffset(DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc), TimeSpan.Zero);
+            DateTimeOffset date = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
             string? dateStr = GetStringProp(root, "date", "Date");
-            if (!string.IsNullOrEmpty(dateStr) && DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+            if (!string.IsNullOrEmpty(dateStr))
             {
-                date = new DateTimeOffset(DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc), TimeSpan.Zero);
+                if (DateTimeOffset.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                    date = new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+                else if (DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                    date = new DateTimeOffset(parsedDate, TimeSpan.Zero);
             }
 
             var tagsList = ExtractTagsFromRawJson(root);
@@ -365,10 +367,10 @@ public static class StockRevisionsEndpoints
                 }
                 else if (field.Equals("Date", StringComparison.OrdinalIgnoreCase))
                 {
-                    var today = DateTime.Today;
-                    var todayStart = new DateTimeOffset(DateTime.SpecifyKind(today, DateTimeKind.Utc), TimeSpan.Zero);
+                    var todayUtc = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
+                    var todayStart = new DateTimeOffset(todayUtc, TimeSpan.Zero);
                     var weekStart = todayStart.AddDays(-7);
-                    var monthStart = new DateTimeOffset(DateTime.SpecifyKind(new DateTime(today.Year, today.Month, 1), DateTimeKind.Utc), TimeSpan.Zero);
+                    var monthStart = new DateTimeOffset(new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.Zero);
 
                     var countToday = await db.StockRevisions.CountAsync(r => !r.IsDisabled && r.Date >= todayStart, ct);
                     var countWeek = await db.StockRevisions.CountAsync(r => !r.IsDisabled && r.Date >= weekStart, ct);
@@ -398,35 +400,78 @@ public static class StockRevisionsEndpoints
     #region Helpers
     private static DateTimeOffset ParseCleanDateOffset(string raw)
     {
-        if (string.IsNullOrWhiteSpace(raw)) return new DateTimeOffset(DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc), TimeSpan.Zero);
+        if (string.IsNullOrWhiteSpace(raw)) return new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
         raw = raw.Replace(" ", "+").Trim();
 
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+            return new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+
         if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
-        {
-            return new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
-        }
-        return new DateTimeOffset(DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc), TimeSpan.Zero);
+            return new DateTimeOffset(dt, TimeSpan.Zero);
+
+        return new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
     }
 
-    private static DateTimeOffset ParseSafeFilterOffset(string raw, bool isTill = false)
+    private static DateTimeOffset ParseSafeFilterOffset(string raw, bool isTill = false, string? fromRaw = null)
     {
         if (string.IsNullOrWhiteSpace(raw))
-            return isTill ? new DateTimeOffset(new DateTime(2099, 12, 31, 23, 59, 59, DateTimeKind.Utc), TimeSpan.Zero)
-                          : new DateTimeOffset(new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.Zero);
+            return isTill ? new DateTimeOffset(2099, 12, 31, 23, 59, 59, TimeSpan.Zero)
+                          : new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
         raw = raw.Replace(" ", "+").Trim();
+        DateTime dt;
+        bool parsed = false;
 
-        if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+        {
+            dt = dto.DateTime;
+            parsed = true;
+        }
+        else if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtParsed))
+        {
+            dt = dtParsed;
+            parsed = true;
+        }
+        else
+        {
+            dt = default;
+        }
+
+        if (parsed)
         {
             if (isTill && dt.TimeOfDay == TimeSpan.Zero)
             {
-                dt = dt.Date.AddDays(1).AddTicks(-1);
+                DateTime fDt = default;
+                bool fromParsed = false;
+                if (!string.IsNullOrWhiteSpace(fromRaw))
+                {
+                    var fClean = fromRaw.Replace(" ", "+").Trim();
+                    if (DateTimeOffset.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDto))
+                    {
+                        fDt = fDto.DateTime;
+                        fromParsed = true;
+                    }
+                    else if (DateTime.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDtParsed))
+                    {
+                        fDt = fDtParsed;
+                        fromParsed = true;
+                    }
+                }
+
+                if (fromParsed && dt.Date > fDt.Date)
+                {
+                    dt = dt.AddTicks(-1);
+                }
+                else
+                {
+                    dt = dt.Date.AddDays(1).AddTicks(-1);
+                }
             }
             return new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
         }
 
-        return isTill ? new DateTimeOffset(new DateTime(2099, 12, 31, 23, 59, 59, DateTimeKind.Utc), TimeSpan.Zero)
-                      : new DateTimeOffset(new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.Zero);
+        return isTill ? new DateTimeOffset(2099, 12, 31, 23, 59, 59, TimeSpan.Zero)
+                      : new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
     }
 
     private static List<string> ExtractTagsFromRawJson(JsonElement root)

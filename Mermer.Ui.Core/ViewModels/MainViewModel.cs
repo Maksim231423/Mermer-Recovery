@@ -1,6 +1,4 @@
-﻿using MvvmCross.Core.Navigation;
-using MvvmCross.Core.ViewModels;
-using Mermer.Authorization.Enums;
+﻿using Mermer.Authorization.Enums;
 using Mermer.Authorization.Models;
 using Mermer.Authorization.Services;
 using Mermer.Commerce.Models;
@@ -12,7 +10,13 @@ using Mermer.Finance.DailyRegistery.Models;
 using Mermer.Finance.Models;
 using Mermer.Finance.Spending.Models;
 using Mermer.FundsManagement.Models;
+using Mermer.Mvvm.Messages;
+using Mermer.Mvvm.Services;
+using Mermer.Mvvm.Tools;
+using Mermer.Mvvm.ViewModels;
+using Mermer.Services;
 using Mermer.StockManagement.Models;
+using Mermer.Ui.Core.Services;
 using Mermer.Ui.Core.ViewModels.Authorization;
 using Mermer.Ui.Core.ViewModels.Commerce;
 using Mermer.Ui.Core.ViewModels.CRM;
@@ -27,14 +31,13 @@ using Mermer.Ui.Core.ViewModels.Warehousing.Ordering;
 using Mermer.Warehousing.Models;
 using Mermer.Warehousing.Ordering.Models;
 using Mermer.Warehousing.Revisioning.Models;
-using Mermer.Mvvm.Messages;
-using Mermer.Mvvm.Services;
-using Mermer.Mvvm.Tools;
-using Mermer.Mvvm.ViewModels;
-using Mermer.Services;
+using MvvmCross.Core.Navigation;
+using MvvmCross.Core.ViewModels;
 using System;
+using System.Reflection;
 using System.Threading.Tasks;
 using System.Windows.Input;
+
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels;
@@ -53,19 +56,24 @@ public class MainViewModel : BaseViewModel
   private bool _autoHideMenu = false;
     private static bool _isLanguageMetadataOverridden = false;
     private static bool _isFirstAppLoad = true;
+    private readonly IAppUpdateService _updateService;
+
     public MainViewModel(
     ILoginService loginService,
     IConfigurator configurator,
     IAuthorizationService authService,
     IDocumentChangeListener changeListener,
     IMvxNavigationService navigationService,
-    IUserInteractionService userInteractionService)
+    IUserInteractionService userInteractionService,
+    IAppUpdateService updateService)
     : base(navigationService, userInteractionService)
     {
         this._loginService = loginService;
         this._configurator = configurator;
         this._authService = authService;
         this._changeListener = changeListener;
+        this._updateService = updateService;
+
         try
         {
             AppSettings config = configurator.GetConfig<AppSettings>();
@@ -117,6 +125,73 @@ public class MainViewModel : BaseViewModel
       this._configurator.SetConfig<AppSettings>(config);
     }
   }
+
+
+    // 3. Сама команда проверки обновлений
+    public ICommand CheckUpdateCommand
+    {
+        get
+        {
+            return new MvxAsyncCommand(CheckForUpdatesAsync, () => !this.IsBusy);
+        }
+    }
+
+    private async Task CheckForUpdatesAsync()
+    {
+        this.IsBusy = true;
+        try
+        {
+            var updateInfo = await this._updateService.CheckForUpdatesAsync();
+
+            if (updateInfo == null || string.IsNullOrWhiteSpace(updateInfo.Version))
+            {
+                this.UserInteractionService.ShowMessage(
+                    "Täzeleme",
+                    "Iň täze wersiýa ulanylýar.",
+                    UserInteractionType.Ok);
+                return;
+            }
+
+            var current = Assembly.GetEntryAssembly()?.GetName().Version ?? new Version(1, 0, 0);
+
+            // Сравниваем версию с сервера с локальной версией сборки
+            if (Version.TryParse(updateInfo.Version, out var serverVersion) && serverVersion > current)
+            {
+                string message = $"Täze wersiýa elýeterli: {updateInfo.Version}";
+                if (!string.IsNullOrWhiteSpace(updateInfo.ReleaseNotes))
+                {
+                    message += $"\n\n{updateInfo.ReleaseNotes}";
+                }
+                message += "\n\nProgrammany täzelemelimi?";
+
+                var confirm = this.UserInteractionService.ShowMessage(
+                    "Programma täzelemesi",
+                    message,
+                    UserInteractionType.YesNo);
+
+                if (confirm == true)
+                {
+                    string zipPath = await this._updateService.DownloadUpdateAsync(updateInfo.DownloadUrl);
+                    this._updateService.LaunchUpdaterAndExit(zipPath);
+                }
+            }
+            else
+            {
+                this.UserInteractionService.ShowMessage(
+                    "Täzeleme",
+                    "Iň täze wersiýa ulanylýar.",
+                    UserInteractionType.Ok);
+            }
+        }
+        catch (Exception ex)
+        {
+            this.UserInteractionService.ShowExceptionMessage(ex);
+        }
+        finally
+        {
+            this.IsBusy = false;
+        }
+    }
 
     public override async Task Initialize()
     {

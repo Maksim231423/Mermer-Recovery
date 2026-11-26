@@ -257,7 +257,7 @@ public static class StocksEndpoints
             bool? completed = bool.TryParse(req.Query["completed"], out var compVal) ? compVal : null;
 
             DateTimeOffset startDate = !string.IsNullOrEmpty(fromStr) ? ParseSafeFilterOffset(fromStr, isTill: false) : DateTimeOffset.MinValue;
-            DateTimeOffset endDate = !string.IsNullOrEmpty(tillStr) ? ParseSafeFilterOffset(tillStr, isTill: true) : DateTimeOffset.MaxValue;
+            DateTimeOffset endDate = !string.IsNullOrEmpty(tillStr) ? ParseSafeFilterOffset(tillStr, isTill: true, fromRaw: fromStr) : DateTimeOffset.MaxValue;
 
             var whIds = req.Query["warehouseId"]
                 .Select(x => Guid.TryParse(x, out var g) ? (Guid?)g : null)
@@ -314,7 +314,7 @@ public static class StocksEndpoints
             bool? completed = bool.TryParse(req.Query["completed"], out var compVal) ? compVal : null;
 
             DateTimeOffset startDate = !string.IsNullOrEmpty(fromStr) ? ParseSafeFilterOffset(fromStr, isTill: false) : DateTimeOffset.MinValue;
-            DateTimeOffset endDate = !string.IsNullOrEmpty(tillStr) ? ParseSafeFilterOffset(tillStr, isTill: true) : DateTimeOffset.MaxValue;
+            DateTimeOffset endDate = !string.IsNullOrEmpty(tillStr) ? ParseSafeFilterOffset(tillStr, isTill: true, fromRaw: fromStr) : DateTimeOffset.MaxValue;
 
             var whIds = req.Query["warehouseId"]
                 .Select(x => Guid.TryParse(x, out var g) ? (Guid?)g : null)
@@ -654,11 +654,14 @@ public static class StocksEndpoints
                     string? curStr = GetStringProp(pJson, "currencyId", "CurrencyId");
                     Guid? curGuid = Guid.TryParse(curStr, out var cG) ? cG : null;
 
-                    DateTime validFrom = DateTime.UtcNow.Date;
+                    DateTime validFrom = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
                     string? vfStr = GetStringProp(pJson, "validFrom", "ValidFrom");
-                    if (!string.IsNullOrEmpty(vfStr) && DateTime.TryParse(vfStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedVf))
+                    if (!string.IsNullOrEmpty(vfStr))
                     {
-                        validFrom = DateTime.SpecifyKind(parsedVf.Date, DateTimeKind.Utc);
+                        if (DateTimeOffset.TryParse(vfStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var vfDto))
+                            validFrom = DateTime.SpecifyKind(vfDto.DateTime.Date, DateTimeKind.Utc);
+                        else if (DateTime.TryParse(vfStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedVf))
+                            validFrom = DateTime.SpecifyKind(parsedVf.Date, DateTimeKind.Utc);
                     }
 
                     string? pIdStr = GetStringProp(pJson, "id", "Id");
@@ -677,7 +680,7 @@ public static class StocksEndpoints
 
             if (!incomingPrices.Any() && rootPrice > 0)
             {
-                incomingPrices.Add((Guid.NewGuid(), rootPrice, rootCurGuid, string.Empty, DateTime.SpecifyKind(DateTime.Today, DateTimeKind.Utc)));
+                incomingPrices.Add((Guid.NewGuid(), rootPrice, rootCurGuid, string.Empty, DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc)));
             }
 
             var incomingUnits = new List<(Guid Id, string Name, decimal Multiplier, decimal Divider, bool IsDefault)>();
@@ -1020,29 +1023,66 @@ public static class StocksEndpoints
     }
 
     #region Helpers
-    private static DateTimeOffset ParseSafeFilterOffset(string raw, bool isTill = false)
+    private static DateTimeOffset ParseSafeFilterOffset(string raw, bool isTill = false, string? fromRaw = null)
     {
+        if (string.IsNullOrWhiteSpace(raw))
+            return isTill ? new DateTimeOffset(2099, 12, 31, 23, 59, 59, TimeSpan.Zero)
+                          : new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
+
         raw = raw.Replace(" ", "+").Trim();
+        DateTime dt;
+        bool parsed = false;
+
         if (DateTimeOffset.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
         {
-            if (isTill && dto.TimeOfDay == TimeSpan.Zero && !raw.EndsWith("Z", StringComparison.OrdinalIgnoreCase))
-            {
-                return new DateTimeOffset(dto.Year, dto.Month, dto.Day, 23, 59, 59, dto.Offset);
-            }
-            return dto;
+            dt = dto.DateTime;
+            parsed = true;
+        }
+        else if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtParsed))
+        {
+            dt = dtParsed;
+            parsed = true;
+        }
+        else
+        {
+            dt = default;
         }
 
-        if (DateTime.TryParse(raw, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        if (parsed)
         {
-            var offset = DateTimeOffset.Now.Offset;
             if (isTill && dt.TimeOfDay == TimeSpan.Zero)
             {
-                return new DateTimeOffset(dt.Year, dt.Month, dt.Day, 23, 59, 59, offset);
+                DateTime fDt = default;
+                bool fromParsed = false;
+                if (!string.IsNullOrWhiteSpace(fromRaw))
+                {
+                    var fClean = fromRaw.Replace(" ", "+").Trim();
+                    if (DateTimeOffset.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDto))
+                    {
+                        fDt = fDto.DateTime;
+                        fromParsed = true;
+                    }
+                    else if (DateTime.TryParse(fClean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var fDtParsed))
+                    {
+                        fDt = fDtParsed;
+                        fromParsed = true;
+                    }
+                }
+
+                if (fromParsed && dt.Date > fDt.Date)
+                {
+                    dt = dt.AddTicks(-1);
+                }
+                else
+                {
+                    dt = dt.Date.AddDays(1).AddTicks(-1);
+                }
             }
-            return new DateTimeOffset(dt, offset);
+            return new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
         }
 
-        return isTill ? DateTimeOffset.UtcNow.AddYears(10) : DateTimeOffset.UtcNow.AddYears(-10);
+        return isTill ? new DateTimeOffset(2099, 12, 31, 23, 59, 59, TimeSpan.Zero)
+                      : new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
     }
 
     private static List<string> ExtractArrayProp(JsonElement root, params string[] propNames)

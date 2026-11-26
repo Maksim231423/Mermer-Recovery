@@ -160,11 +160,18 @@ public static class EnterpriseEndpoints
                     if (multiplier == 0m) multiplier = 1m;
                     if (divider == 0m) divider = 1m;
 
-                    DateTime validFrom = DateTime.SpecifyKind(DateTime.Now.Date, DateTimeKind.Utc);
+                    DateTime validFrom = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
                     string? validFromStr = GetStringProperty(rateJson, "validFrom", "ValidFrom", "rateValidFrom", "RateValidFrom");
-                    if (!string.IsNullOrEmpty(validFromStr) && DateTime.TryParse(validFromStr, out var parsedDate))
+                    if (!string.IsNullOrEmpty(validFromStr))
                     {
-                        validFrom = DateTime.SpecifyKind(parsedDate.Date, DateTimeKind.Utc);
+                        if (DateTimeOffset.TryParse(validFromStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                        {
+                            validFrom = DateTime.SpecifyKind(dto.DateTime.Date, DateTimeKind.Utc);
+                        }
+                        else if (DateTime.TryParse(validFromStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                        {
+                            validFrom = DateTime.SpecifyKind(parsedDate.Date, DateTimeKind.Utc);
+                        }
                     }
 
                     incomingRates.Add(new
@@ -221,7 +228,7 @@ public static class EnterpriseEndpoints
 
                 await conn.ExecuteAsync("DELETE FROM currency_rates WHERE currency_id = @id;", new { id = currencyId }, tx);
 
-                if (incomingRates.Count > 0)
+                if (!isDisabled && incomingRates.Count > 0)
                 {
                     const string insertRateSql = """
                         INSERT INTO currency_rates (id, currency_id, valid_from, multiplier, divider, client_id, created_at)
