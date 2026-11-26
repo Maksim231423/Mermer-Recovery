@@ -165,7 +165,7 @@ CREATE INDEX idx_currency_rates_sync ON currency_rates(is_synced) WHERE NOT is_s
 -- USERS & AUTHORIZATION
 -- ============================================================================
 
-CREATE TABLE users (
+CREATE TABLE IF NOT EXISTS users (
     id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     username            VARCHAR(100) NOT NULL UNIQUE,
     password            VARCHAR(500) NOT NULL DEFAULT '',
@@ -173,18 +173,22 @@ CREATE TABLE users (
     is_disabled         BOOLEAN NOT NULL DEFAULT FALSE,
     description         TEXT,
     roles               TEXT[] NOT NULL DEFAULT '{}',
+    account_privileges  TEXT NOT NULL DEFAULT '{}',
     is_synced           BOOLEAN NOT NULL DEFAULT FALSE,
     client_id           VARCHAR(100) NOT NULL DEFAULT 'default',
     created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE roles (
+-- Страховка на случай накатывания схемы поверх существующей старой таблицы
+ALTER TABLE users ADD COLUMN IF NOT EXISTS account_privileges TEXT NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS roles (
     id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name                VARCHAR(200) NOT NULL,
     description         TEXT,
-    authorizations      TEXT,
-    account_privileges  TEXT DEFAULT '{}',
+    authorizations      TEXT NOT NULL DEFAULT '{}',
+    account_privileges  TEXT NOT NULL DEFAULT '{}',
     is_synced           BOOLEAN NOT NULL DEFAULT FALSE,
     client_id           VARCHAR(100) NOT NULL DEFAULT 'default',
     is_disabled         BOOLEAN NOT NULL DEFAULT FALSE,
@@ -192,20 +196,60 @@ CREATE TABLE roles (
     updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
-CREATE TABLE user_roles (
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS authorizations TEXT NOT NULL DEFAULT '{}';
+ALTER TABLE roles ADD COLUMN IF NOT EXISTS account_privileges TEXT NOT NULL DEFAULT '{}';
+
+CREATE TABLE IF NOT EXISTS user_roles (
     user_id             UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
     role_id             UUID NOT NULL REFERENCES roles(id) ON DELETE CASCADE,
     PRIMARY KEY (user_id, role_id)
 );
 
-CREATE INDEX idx_users_username ON users (username);
-CREATE INDEX idx_users_roles ON users USING GIN (roles);
-CREATE INDEX idx_users_client ON users (client_id);
-CREATE INDEX idx_users_sync ON users (is_synced) WHERE NOT is_synced;
-CREATE INDEX idx_roles_name ON roles (name);
-CREATE INDEX idx_roles_client ON roles (client_id);
-CREATE INDEX idx_roles_sync ON roles (is_synced) WHERE NOT is_synced;
-CREATE INDEX idx_user_roles_role_id ON user_roles (role_id);
+CREATE INDEX IF NOT EXISTS idx_users_username ON users (username);
+CREATE INDEX IF NOT EXISTS idx_users_roles ON users USING GIN (roles);
+CREATE INDEX IF NOT EXISTS idx_users_client ON users (client_id);
+CREATE INDEX IF NOT EXISTS idx_users_sync ON users (is_synced) WHERE NOT is_synced;
+CREATE INDEX IF NOT EXISTS idx_roles_name ON roles (name);
+CREATE INDEX IF NOT EXISTS idx_roles_client ON roles (client_id);
+CREATE INDEX IF NOT EXISTS idx_roles_sync ON roles (is_synced) WHERE NOT is_synced;
+CREATE INDEX IF NOT EXISTS idx_user_roles_role_id ON user_roles (role_id);
+
+-- Сид учетной записи администратора по умолчанию
+INSERT INTO users (
+    id, 
+    username, 
+    password, 
+    is_admin, 
+    is_disabled, 
+    description, 
+    roles, 
+    account_privileges, 
+    is_synced, 
+    client_id, 
+    created_at, 
+    updated_at
+)
+VALUES (
+    gen_random_uuid(),
+    'admin',
+    '0DPiKuNIrrVmD8IUCuw1hQxNqZc=',
+    true,
+    false,
+    'Главный администратор',
+    '{}',
+    '{}',
+    true,
+    'test',
+    NOW(),
+    NOW()
+)
+ON CONFLICT (username) DO UPDATE 
+SET 
+    password = EXCLUDED.password,
+    is_admin = true,
+    is_disabled = false,
+    account_privileges = COALESCE(users.account_privileges, '{}'),
+    updated_at = NOW();
 
 -- ============================================================================
 -- CRM — Partners & Partner Actions

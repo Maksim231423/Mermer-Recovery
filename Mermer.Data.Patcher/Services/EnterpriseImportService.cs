@@ -363,20 +363,107 @@ public class EnterpriseImportService
         Console.WriteLine($"Готово! Новых валют: {totalImportedCurrencies}, Новых курсов: {totalImportedRates}");
     }
 
-    public async Task MigrateUsersAsync(string jsonFilePath)
+    // =========================================================================
+    // ИМПОРТ РОЛЕЙ (ROLES)
+    // =========================================================================
+    public async Task MigrateRolesAsync(string jsonFilePath)
     {
-        Console.WriteLine("Начинаем импорт справочника Пользователей (User)...");
-
-        var existingUserIds = (await _dbContext.Users.Select(u => u.Id).ToListAsync()).ToHashSet();
+        Console.WriteLine("Начинаем умную агрегацию справочника Ролей (Role)...");
 
         using var stream = File.OpenRead(jsonFilePath);
         using var reader = new StreamReader(stream);
 
-        var batch = new List<UserEntity>();
-        var processedIds = new HashSet<Guid>();
+        var roleMap = new Dictionary<Guid, RoleEntity>();
         string? line;
-        int totalImported = 0;
-        int skipped = 0;
+
+        while ((line = await reader.ReadLineAsync()) != null)
+        {
+            if (string.IsNullOrWhiteSpace(line)) continue;
+
+            using var doc = JsonDocument.Parse(line);
+            var root = doc.RootElement;
+
+            if (IsTargetDocType(root, "Role"))
+            {
+                var targetContainer = GetTargetContainer(root);
+                if (!TryGetGuidProperty(root, targetContainer, "id", out var roleId)) continue;
+
+                if (!roleMap.TryGetValue(roleId, out var role))
+                {
+                    role = new RoleEntity
+                    {
+                        Id = roleId,
+                        Name = "Без названия",
+                        AuthorizationsJson = "{}",
+                        AccountPrivilegesJson = "{}",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        UpdatedAt = DateTimeOffset.UtcNow
+                    };
+                    roleMap[roleId] = role;
+                }
+
+                var name = GetStringProperty(targetContainer, "name") ?? GetStringProperty(root, "name");
+                if (!string.IsNullOrWhiteSpace(name)) role.Name = name;
+
+                var desc = GetStringProperty(targetContainer, "description") ?? GetStringProperty(root, "description");
+                if (desc != null) role.Description = desc;
+
+                if (TryGetBoolProperty(targetContainer, "isDisabled", out var dis) || TryGetBoolProperty(root, "isDisabled", out dis))
+                    role.IsDisabled = dis;
+
+                var authJson = ExtractJsonObjectOrString(targetContainer, "authorizations")
+                            ?? ExtractJsonObjectOrString(root, "authorizations");
+                if (!string.IsNullOrWhiteSpace(authJson) && authJson != "{}")
+                    role.AuthorizationsJson = authJson;
+
+                var accJson = ExtractJsonObjectOrString(targetContainer, "accountPrivileges")
+                           ?? ExtractJsonObjectOrString(root, "accountPrivileges");
+                if (!string.IsNullOrWhiteSpace(accJson) && accJson != "{}")
+                    role.AccountPrivilegesJson = accJson;
+            }
+        }
+
+        int added = 0;
+        int updated = 0;
+
+        foreach (var role in roleMap.Values)
+        {
+            var existing = await _dbContext.Roles.FirstOrDefaultAsync(r => r.Id == role.Id);
+            if (existing == null)
+            {
+                _dbContext.Roles.Add(role);
+                added++;
+            }
+            else
+            {
+                if (!string.IsNullOrWhiteSpace(role.Name) && role.Name != "Без названия") existing.Name = role.Name;
+                if (!string.IsNullOrWhiteSpace(role.Description)) existing.Description = role.Description;
+                if (role.AuthorizationsJson != "{}" && !string.IsNullOrWhiteSpace(role.AuthorizationsJson)) existing.AuthorizationsJson = role.AuthorizationsJson;
+                if (role.AccountPrivilegesJson != "{}" && !string.IsNullOrWhiteSpace(role.AccountPrivilegesJson)) existing.AccountPrivilegesJson = role.AccountPrivilegesJson;
+                existing.IsDisabled = role.IsDisabled;
+                existing.UpdatedAt = DateTimeOffset.UtcNow;
+                updated++;
+            }
+        }
+
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+
+        Console.WriteLine($"Готово! Ролей добавлено: {added}, обновлено: {updated}");
+    }
+
+    // =========================================================================
+    // ИМПОРТ ПОЛЬЗОВАТЕЛЕЙ (USERS)
+    // =========================================================================
+    public async Task MigrateUsersAsync(string jsonFilePath)
+    {
+        Console.WriteLine("Начинаем умную агрегацию справочника Пользователей (User)...");
+
+        using var stream = File.OpenRead(jsonFilePath);
+        using var reader = new StreamReader(stream);
+
+        var userMap = new Dictionary<Guid, UserEntity>();
+        string? line;
 
         while ((line = await reader.ReadLineAsync()) != null)
         {
@@ -390,50 +477,87 @@ public class EnterpriseImportService
                 var targetContainer = GetTargetContainer(root);
                 if (!TryGetGuidProperty(root, targetContainer, "id", out var id)) continue;
 
-                if (existingUserIds.Contains(id) || !processedIds.Add(id))
+                if (!userMap.TryGetValue(id, out var user))
                 {
-                    skipped++;
-                    continue;
+                    user = new UserEntity
+                    {
+                        Id = id,
+                        Username = string.Empty,
+                        Roles = new List<string>(),
+                        AccountPrivilegesJson = "{}",
+                        CreatedAt = DateTimeOffset.UtcNow,
+                        UpdatedAt = DateTimeOffset.UtcNow
+                    };
+                    userMap[id] = user;
                 }
 
-                string username = GetStringProperty(targetContainer, "username") ?? string.Empty;
-                if (string.IsNullOrEmpty(username)) continue;
+                string? username = GetStringProperty(targetContainer, "username")
+                                ?? GetStringProperty(targetContainer, "userName")
+                                ?? GetStringProperty(root, "username")
+                                ?? GetStringProperty(root, "userName");
+                if (!string.IsNullOrWhiteSpace(username)) user.Username = username;
 
-                var user = new UserEntity
+                string? password = GetStringProperty(targetContainer, "password")
+                                ?? GetStringProperty(root, "password");
+                if (!string.IsNullOrWhiteSpace(password)) user.Password = password;
+
+                if (TryGetBoolProperty(targetContainer, "isAdmin", out var isAdmin) || TryGetBoolProperty(root, "isAdmin", out isAdmin))
+                    user.IsAdmin = isAdmin;
+
+                if (TryGetBoolProperty(targetContainer, "isDisabled", out var isDisabled) || TryGetBoolProperty(root, "isDisabled", out isDisabled))
+                    user.IsDisabled = isDisabled;
+
+                var desc = GetStringProperty(targetContainer, "description") ?? GetStringProperty(root, "description");
+                if (desc != null) user.Description = desc;
+
+                // Извлечение списка ролей (roles: ["Admin", "Seller"])
+                var rolesArr = GetStringArrayProperty(targetContainer, "roles") ?? GetStringArrayProperty(root, "roles");
+                if (rolesArr != null && rolesArr.Length > 0)
                 {
-                    Id = id,
-                    Username = username,
-                    Password = GetStringProperty(targetContainer, "password") ?? string.Empty,
-                    IsAdmin = GetBoolProperty(targetContainer, "isAdmin"),
-                    IsDisabled = GetBoolProperty(targetContainer, "isDisabled"),
-                    Description = GetStringProperty(targetContainer, "description"),
-                    CreatedAt = DateTimeOffset.UtcNow,
-                    UpdatedAt = DateTimeOffset.UtcNow
-                };
+                    user.Roles = rolesArr.Where(r => !string.IsNullOrWhiteSpace(r)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                }
 
-                batch.Add(user);
-
-                if (batch.Count >= 500)
+                // Извлечение прав (accountPrivileges)
+                var accJson = ExtractJsonObjectOrString(targetContainer, "accountPrivileges")
+                           ?? ExtractJsonObjectOrString(root, "accountPrivileges");
+                if (!string.IsNullOrWhiteSpace(accJson) && accJson != "{}")
                 {
-                    await _dbContext.Set<UserEntity>().AddRangeAsync(batch);
-                    await _dbContext.SaveChangesAsync();
-                    _dbContext.ChangeTracker.Clear();
-
-                    totalImported += batch.Count;
-                    batch.Clear();
+                    user.AccountPrivilegesJson = accJson;
                 }
             }
         }
 
-        if (batch.Any())
+        var validUsers = userMap.Values.Where(u => !string.IsNullOrWhiteSpace(u.Username)).ToList();
+
+        int added = 0;
+        int updated = 0;
+
+        foreach (var user in validUsers)
         {
-            await _dbContext.Set<UserEntity>().AddRangeAsync(batch);
-            await _dbContext.SaveChangesAsync();
-            _dbContext.ChangeTracker.Clear();
-            totalImported += batch.Count;
+            var existing = await _dbContext.Users.FirstOrDefaultAsync(u => u.Id == user.Id || u.Username.ToLower() == user.Username.ToLower());
+            if (existing == null)
+            {
+                _dbContext.Users.Add(user);
+                added++;
+            }
+            else
+            {
+                // Дополняем существующего пользователя ролями и правами
+                existing.Username = user.Username;
+                if (!string.IsNullOrEmpty(user.Password)) existing.Password = user.Password;
+                existing.IsAdmin = user.IsAdmin;
+                existing.IsDisabled = user.IsDisabled;
+                if (user.Roles != null && user.Roles.Count > 0) existing.Roles = user.Roles;
+                if (user.AccountPrivilegesJson != "{}" && !string.IsNullOrWhiteSpace(user.AccountPrivilegesJson)) existing.AccountPrivilegesJson = user.AccountPrivilegesJson;
+                existing.UpdatedAt = DateTimeOffset.UtcNow;
+                updated++;
+            }
         }
 
-        Console.WriteLine($"Готово! Всего импортировано Пользователей: {totalImported} (пропущено: {skipped})");
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+
+        Console.WriteLine($"Готово! Пользователей добавлено: {added}, обновлено: {updated}");
     }
 
     #region Вспомогательные методы
@@ -442,11 +566,11 @@ public class EnterpriseImportService
         if (root.ValueKind != JsonValueKind.Object) return false;
 
         if (root.TryGetProperty("docType", out var dt) && dt.ValueKind == JsonValueKind.String)
-            return dt.GetString() == targetDocType;
+            return string.Equals(dt.GetString(), targetDocType, StringComparison.OrdinalIgnoreCase);
 
         if (root.TryGetProperty("patch", out var patch) && patch.ValueKind == JsonValueKind.Object &&
             patch.TryGetProperty("docType", out var pdt) && pdt.ValueKind == JsonValueKind.String)
-            return pdt.GetString() == targetDocType;
+            return string.Equals(pdt.GetString(), targetDocType, StringComparison.OrdinalIgnoreCase);
 
         return false;
     }
@@ -573,17 +697,40 @@ public class EnterpriseImportService
         return root;
     }
 
+    private static bool TryGetPropertyCaseInsensitive(JsonElement element, string propertyName, out JsonElement value)
+    {
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            value = default;
+            return false;
+        }
+
+        if (element.TryGetProperty(propertyName, out value)) return true;
+
+        foreach (var prop in element.EnumerateObject())
+        {
+            if (string.Equals(prop.Name, propertyName, StringComparison.OrdinalIgnoreCase))
+            {
+                value = prop.Value;
+                return true;
+            }
+        }
+
+        value = default;
+        return false;
+    }
+
     private static bool TryGetGuidProperty(JsonElement root, JsonElement container, string propertyName, out Guid result)
     {
         result = Guid.Empty;
-        if (container.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.String)
+        if (TryGetPropertyCaseInsensitive(container, propertyName, out var prop) && prop.ValueKind == JsonValueKind.String)
             return Guid.TryParse(prop.GetString(), out result);
 
         if (root.TryGetProperty("patch", out var patch) && patch.ValueKind == JsonValueKind.Object &&
-            patch.TryGetProperty(propertyName, out var patchProp) && patchProp.ValueKind == JsonValueKind.String)
+            TryGetPropertyCaseInsensitive(patch, propertyName, out var patchProp) && patchProp.ValueKind == JsonValueKind.String)
             return Guid.TryParse(patchProp.GetString(), out result);
 
-        if (root.TryGetProperty(propertyName, out var rootProp) && rootProp.ValueKind == JsonValueKind.String)
+        if (TryGetPropertyCaseInsensitive(root, propertyName, out var rootProp) && rootProp.ValueKind == JsonValueKind.String)
             return Guid.TryParse(rootProp.GetString(), out result);
 
         return false;
@@ -591,26 +738,51 @@ public class EnterpriseImportService
 
     private static string? GetStringProperty(JsonElement container, string propertyName)
     {
-        if (container.ValueKind == JsonValueKind.Object && container.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.String)
+        if (TryGetPropertyCaseInsensitive(container, propertyName, out var prop) && prop.ValueKind == JsonValueKind.String)
             return prop.GetString();
         return null;
     }
 
     private static string[]? GetStringArrayProperty(JsonElement container, string propertyName)
     {
-        if (container.ValueKind == JsonValueKind.Object && container.TryGetProperty(propertyName, out var prop) && prop.ValueKind == JsonValueKind.Array)
-            return prop.EnumerateArray().Where(x => x.ValueKind == JsonValueKind.String).Select(x => x.GetString()!).ToArray();
+        if (TryGetPropertyCaseInsensitive(container, propertyName, out var prop) && prop.ValueKind == JsonValueKind.Array)
+        {
+            return prop.EnumerateArray()
+                       .Where(x => x.ValueKind == JsonValueKind.String)
+                       .Select(x => x.GetString()!)
+                       .ToArray();
+        }
         return null;
     }
 
     private static bool GetBoolProperty(JsonElement container, string propertyName)
     {
-        if (container.ValueKind == JsonValueKind.Object && container.TryGetProperty(propertyName, out var prop))
+        if (TryGetBoolProperty(container, propertyName, out bool val))
+            return val;
+        return false;
+    }
+
+    private static bool TryGetBoolProperty(JsonElement container, string propertyName, out bool result)
+    {
+        result = false;
+        if (TryGetPropertyCaseInsensitive(container, propertyName, out var prop))
         {
-            if (prop.ValueKind == JsonValueKind.True) return true;
-            if (prop.ValueKind == JsonValueKind.False) return false;
+            if (prop.ValueKind == JsonValueKind.True) { result = true; return true; }
+            if (prop.ValueKind == JsonValueKind.False) { result = false; return true; }
         }
         return false;
+    }
+
+    private static string? ExtractJsonObjectOrString(JsonElement container, string propertyName)
+    {
+        if (TryGetPropertyCaseInsensitive(container, propertyName, out var prop))
+        {
+            if (prop.ValueKind == JsonValueKind.Object)
+                return prop.GetRawText();
+            if (prop.ValueKind == JsonValueKind.String)
+                return prop.GetString();
+        }
+        return null;
     }
     #endregion
 }

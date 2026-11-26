@@ -270,7 +270,8 @@ class Program
         await enterpriseImporter.MigrateWarehousesAsync(jsonFilePath);
         await enterpriseImporter.MigrateDepositoriesAsync(jsonFilePath);
         await enterpriseImporter.MigrateCurrenciesAsync(jsonFilePath);
-        await enterpriseImporter.MigrateUsersAsync(jsonFilePath);
+        await enterpriseImporter.MigrateRolesAsync(jsonFilePath); // <-- ИМПОРТ РОЛЕЙ
+        await enterpriseImporter.MigrateUsersAsync(jsonFilePath); // <-- ИМПОРТ ПОЛЬЗОВАТЕЛЕЙ
 
         Console.WriteLine("\n--- Этап 2: Номенклатура и Статьи расходов ---");
         await nomenclatureImporter.MigrateStocksAsync(jsonFilePath);
