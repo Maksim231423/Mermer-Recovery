@@ -12,6 +12,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using Mermer.Data.Postgres.Entities;
 using PgInvoice = Mermer.Data.Postgres.Models.Invoice;
 
 namespace Mermer.Api.Endpoints;
@@ -187,6 +188,17 @@ public static class InvoicesEndpoints
             if (pgInvoice == null) return Results.BadRequest("Invalid JSON");
 
             using var doc = JsonDocument.Parse(body);
+
+            // Читаем флаг записи на баланс после создания doc
+            if (doc.RootElement.TryGetProperty("DebitCreditLeftAmount", out var dclProp) ||
+                doc.RootElement.TryGetProperty("debitCreditLeftAmount", out dclProp))
+            {
+                if (dclProp.ValueKind == JsonValueKind.True) pgInvoice.DebitCreditLeftAmount = true;
+                else if (dclProp.ValueKind == JsonValueKind.False) pgInvoice.DebitCreditLeftAmount = false;
+            }
+
+           
+
             var extractedTags = ExtractTagsFromRawJson(doc.RootElement);
             if (extractedTags.Count > 0)
             {
@@ -306,6 +318,63 @@ public static class InvoicesEndpoints
                         pgInvoice.DisplayCurrencyId = existing.DisplayCurrencyId;
                     }
                     await repo.UpdateAsync(pgInvoice, ct);
+                }
+
+                // ── СЦЕНАРИЙ Б: СОХРАНЕНИЕ СДАЧИ (CHANGES) В ТАБЛИЦУ INVOICE_PAYMENTS ──
+                if (Guid.TryParse(pgInvoice.Id, out var invoiceGuid))
+                {
+                    // 1. Очищаем старые записи сдачи для этой накладной
+                    var oldChanges = await db.Set<InvoicePaymentEntity>()
+                        .Where(p => p.InvoiceId == invoiceGuid && p.PaymentType == "Change")
+                        .ToListAsync(ct);
+
+                    if (oldChanges.Any())
+                    {
+                        db.Set<InvoicePaymentEntity>().RemoveRange(oldChanges);
+                    }
+
+                    // 2. Если в чеке была сдача — сохраняем её как расход кассы (PaymentType = "Change")
+                    if (doc.RootElement.TryGetProperty("Changes", out var changesProp) && changesProp.ValueKind == JsonValueKind.Array)
+                    {
+                        int sortOrder = 100;
+                        foreach (var chJson in changesProp.EnumerateArray())
+                        {
+                            decimal chAmount = 0m;
+                            if (chJson.TryGetProperty("Amount", out var aProp) || chJson.TryGetProperty("amount", out aProp))
+                            {
+                                if (aProp.ValueKind == JsonValueKind.Number) chAmount = aProp.GetDecimal();
+                                else if (aProp.ValueKind == JsonValueKind.String && decimal.TryParse(aProp.GetString(), NumberStyles.Any, CultureInfo.InvariantCulture, out var val))
+                                    chAmount = val;
+                            }
+
+                            if (chAmount > 0m)
+                            {
+                                string? chCurId = null;
+                                if (chJson.TryGetProperty("CurrencyId", out var cProp) || chJson.TryGetProperty("currencyId", out cProp))
+                                    chCurId = cProp.GetString();
+
+                                Guid? curGuid = Guid.TryParse(chCurId, out var cg) ? cg : (Guid.TryParse(pgInvoice.DisplayCurrencyId, out var dg) ? dg : null);
+
+                                string? chId = null;
+                                if (chJson.TryGetProperty("Id", out var idProp) || chJson.TryGetProperty("id", out idProp))
+                                    chId = idProp.GetString();
+
+                                Guid changeGuid = Guid.TryParse(chId, out var cid) && cid != Guid.Empty ? cid : Guid.NewGuid();
+
+                                await db.Set<InvoicePaymentEntity>().AddAsync(new InvoicePaymentEntity
+                                {
+                                    Id = changeGuid,
+                                    InvoiceId = invoiceGuid,
+                                    PaymentType = "Change",
+                                    Amount = chAmount,
+                                    CurrencyId = curGuid,
+                                    SortOrder = sortOrder++
+                                }, ct);
+                            }
+                        }
+                    }
+
+                    await db.SaveChangesAsync(ct);
                 }
 
                 return Results.Json(new { id = pgInvoice.Id, code = pgInvoice.Code }, jsonOptions);

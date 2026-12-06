@@ -518,16 +518,14 @@
                                         <TextBlock FontWeight="Bold" Foreground="White" HorizontalAlignment="Right" VerticalAlignment="Center"
                                Grid.Column="2" Grid.Row="1"
                                Text="{Binding PartnerBalanceToDate.Credit, FallbackValue=0.00, Converter={cnv:DecimalToStringConverter}}"/>
-                                        <TextBlock FontSize="16" FontWeight="Bold" Foreground="White" VerticalAlignment="Center" Grid.Column="0"
-                               Grid.Row="2" Text="{Localize EFFECT}"/>
                                         <TextBlock FontSize="16" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"
-                               HorizontalAlignment="Right" Grid.Column="1" Grid.Row="2"
-                               Text="{Binding Details.DisplayDebitTotal, FallbackValue=0.00, Converter={cnv:DecimalToStringConverter}}"/>
+           Grid.Row="2" Text="{Localize EFFECT}"/>
                                         <TextBlock FontSize="16" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"
-                               HorizontalAlignment="Right" Grid.Column="2" Grid.Row="2"
-                               Text="{Binding Details.DisplayCreditTotal, FallbackValue=0.00, Converter={cnv:DecimalToStringConverter}}"/>
-                                        <TextBlock FontWeight="Bold" Foreground="White" VerticalAlignment="Center" Grid.Column="0" Grid.Row="3"
-                               Text="{Localize RESULTING}"/>
+           HorizontalAlignment="Right" Grid.Column="1" Grid.Row="2"
+           Text="{Binding Details.DocumentDebitTotal, FallbackValue=0.00, Converter={cnv:DecimalToStringConverter}}"/>
+                                        <TextBlock FontSize="16" FontWeight="Bold" Foreground="White" VerticalAlignment="Center"
+           HorizontalAlignment="Right" Grid.Column="2" Grid.Row="2"
+           Text="{Binding Details.DocumentCreditTotal, FallbackValue=0.00, Converter={cnv:DecimalToStringConverter}}"/>
                                         <TextBlock FontWeight="Bold" Foreground="White" VerticalAlignment="Center" HorizontalAlignment="Right"
                                Grid.Column="1" Grid.Row="3"
                                Text="{Binding PartnerBalanceResult.Debit, FallbackValue=0.00, Converter={cnv:DecimalToStringConverter}}"/>

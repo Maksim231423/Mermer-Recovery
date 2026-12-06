@@ -49,7 +49,10 @@ public class Invoice : StockTransaction<InvoiceLine>
                 nameof(ActionGrandTotal),
                 nameof(DocumentTotal),
                 nameof(DocumentGrandTotal),
-                nameof(DocumentLeftTotal)
+                nameof(DocumentLeftTotal),
+                nameof(DocumentDebitCreditTotal), 
+                nameof(DocumentDebitTotal),       
+                nameof(DocumentCreditTotal)        
             }
         },
         {
@@ -88,7 +91,10 @@ public class Invoice : StockTransaction<InvoiceLine>
                 nameof(DisplayPaymentsTotal),
                 nameof(ActionLeftTotal),
                 nameof(DocumentPaymentsTotal),
-                nameof(DocumentLeftTotal)
+                nameof(DocumentLeftTotal),
+                nameof(DocumentDebitCreditTotal), 
+                nameof(DocumentDebitTotal),       
+                nameof(DocumentCreditTotal)        
             }
         },
         {
@@ -102,7 +108,10 @@ public class Invoice : StockTransaction<InvoiceLine>
                 nameof(DisplayChangesTotal),
                 nameof(ActionLeftTotal),
                 nameof(DocumentChangesTotal),
-                nameof(DocumentLeftTotal)
+                nameof(DocumentLeftTotal),
+                nameof(DocumentDebitCreditTotal), 
+                nameof(DocumentDebitTotal),       
+                nameof(DocumentCreditTotal)
             }
         },
         {
@@ -116,7 +125,10 @@ public class Invoice : StockTransaction<InvoiceLine>
                 nameof(DisplayLeftTotal),
                 nameof(ActionDebitCreditTotal),
                 nameof(IsPayed),
-                nameof(DocumentLeftTotal)
+                nameof(DocumentLeftTotal),
+                nameof(DocumentDebitCreditTotal), 
+                nameof(DocumentDebitTotal),       
+                nameof(DocumentCreditTotal)
             }
         },
         {
@@ -149,6 +161,15 @@ public class Invoice : StockTransaction<InvoiceLine>
         {
             nameof(DisplayCreditTotal),
             new string[] { nameof(DisplayCreditTotalString) }
+        },
+        {
+            nameof(DebitCreditLeftAmount),
+            new string[]
+            {
+                nameof(DocumentDebitCreditTotal),
+                nameof(DocumentDebitTotal),
+                nameof(DocumentCreditTotal)
+            }
         }
     });
 
@@ -175,6 +196,24 @@ public class Invoice : StockTransaction<InvoiceLine>
             return this.DisplayCurrencyId;
         }
     }
+
+    public Decimal DocumentDebitCreditTotal
+    {
+        get
+        {
+            if (!this.DebitCreditLeftAmount)
+                return 0M;
+
+            decimal payments = this.DocumentPaymentsTotal - this.DocumentChangesTotal;
+            decimal grand = this.DocumentGrandTotal;
+
+            return !this.IsPartnerDebit ? (payments - grand) : (grand - payments);
+        }
+    }
+
+    public Decimal DocumentDebitTotal => this.DebitCreditLeftAmount && this.DocumentDebitCreditTotal > 0M ? this.DocumentDebitCreditTotal : 0M;
+
+    public Decimal DocumentCreditTotal => this.DebitCreditLeftAmount && this.DocumentDebitCreditTotal < 0M ? this.DocumentDebitCreditTotal * -1M : 0M;
 
     /// <summary>
     /// Итог чека (SubTotal - Скидка) строго в валюте документа (TMT / YUAN).
@@ -515,20 +554,44 @@ public class Invoice : StockTransaction<InvoiceLine>
 
   public string DisplayGrandTotalString => this.GetDisplayAmountString(this.DisplayGrandTotal);
 
-  public Decimal DisplayDebitCreditTotal => this.GetDisplayAmount(this.ActionDebitCreditTotal);
+    public Decimal DisplayDebitCreditTotal
+    {
+        get
+        {
+            if (string.Equals(this.DisplayCurrencyId, this.DocumentCurrencyId, StringComparison.OrdinalIgnoreCase))
+                return this.DocumentDebitCreditTotal;
+            return this.GetDisplayAmount(this.ActionDebitCreditTotal);
+        }
+    }
 
-  public string DisplayDebitCreditTotalString
+    public string DisplayDebitCreditTotalString
   {
     get => this.GetDisplayAmountString(this.DisplayDebitCreditTotal);
   }
 
-  public Decimal DisplayDebitTotal => this.GetDisplayAmount(this.ActionDebitTotal);
+    public Decimal DisplayDebitTotal
+    {
+        get
+        {
+            if (string.Equals(this.DisplayCurrencyId, this.DocumentCurrencyId, StringComparison.OrdinalIgnoreCase))
+                return this.DocumentDebitTotal;
+            return this.GetDisplayAmount(this.ActionDebitTotal);
+        }
+    }
 
-  public string DisplayDebitTotalString => this.GetDisplayAmountString(this.DisplayDebitTotal);
+    public string DisplayDebitTotalString => this.GetDisplayAmountString(this.DisplayDebitTotal);
 
-  public Decimal DisplayCreditTotal => this.GetDisplayAmount(this.ActionCreditTotal);
+    public Decimal DisplayCreditTotal
+    {
+        get
+        {
+            if (string.Equals(this.DisplayCurrencyId, this.DocumentCurrencyId, StringComparison.OrdinalIgnoreCase))
+                return this.DocumentCreditTotal;
+            return this.GetDisplayAmount(this.ActionCreditTotal);
+        }
+    }
 
-  public string DisplayCreditTotalString => this.GetDisplayAmountString(this.DisplayCreditTotal);
+    public string DisplayCreditTotalString => this.GetDisplayAmountString(this.DisplayCreditTotal);
 
     // Если чек помечен как IsPayed, остаток к доплате ВСЕГДА равен строго 0.00
     public Decimal DisplayLeftTotal
@@ -729,6 +792,9 @@ public class Invoice : StockTransaction<InvoiceLine>
         this.RaisePropertyChanged("DocumentChangesTotal");
         this.RaisePropertyChanged("DocumentDiscountsTotal");
         this.RaisePropertyChanged("DocumentGrandTotal");
+        this.RaisePropertyChanged("DocumentDebitCreditTotal"); 
+        this.RaisePropertyChanged("DocumentDebitTotal");       
+        this.RaisePropertyChanged("DocumentCreditTotal");      
     }
 
     private void InvoicePropertyChanged(object sender, PropertyChangedEventArgs e)

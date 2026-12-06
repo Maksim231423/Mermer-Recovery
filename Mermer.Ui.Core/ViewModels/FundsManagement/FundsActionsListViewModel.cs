@@ -356,7 +356,7 @@ public class FundsActionsListViewModel :
 
         foreach (var item in list)
         {
-            item.ActionEffectInCustomCurrency = item.ActionEffect * rate;
+            item.ActionEffectInCustomCurrency = Math.Round(item.ActionEffect * rate, 2, MidpointRounding.AwayFromZero);
         }
 
         return list;

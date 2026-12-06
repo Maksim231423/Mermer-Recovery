@@ -81,9 +81,12 @@ public class StockSlipDetailsViewModel :
             }
         }
 
-        // Инициализируем справочники безопасно
-        if (Currencies != null) await Currencies.Initialize();
-        if (Warehouses != null) await Warehouses.Initialize();
+        // Инициализируем только если они действительно еще не загружены
+        if (Currencies != null && (Currencies.List == null || !Currencies.List.Any()))
+            await Currencies.Initialize();
+
+        if (Warehouses != null && (Warehouses.List == null || !Warehouses.List.Any()))
+            await Warehouses.Initialize();
     }
 
     protected override async Task PostLoad()
@@ -144,25 +147,25 @@ public class StockSlipDetailsViewModel :
 
         SubscribeLines();
 
-        // АВТОВЫДЕЛЕНИЕ ПОЗИЦИИ: находим строку нужного товара и фокусируем курсор таблицы на ней
+        // АВТОВЫДЕЛЕНИЕ ПОЗИЦИИ: выполняем в фоне после полной загрузки окна
         if (!string.IsNullOrEmpty(TargetStockIdToSelect) && Details.Lines != null)
         {
             var stockIdToFind = TargetStockIdToSelect;
             TargetStockIdToSelect = null;
 
-            var targetLine = Details.Lines.FirstOrDefault(l =>
-                string.Equals(l.StockId, stockIdToFind, StringComparison.OrdinalIgnoreCase));
-
-            if (targetLine != null)
+            _ = Task.Run(() =>
             {
-                InvokeOnMainThread(async () =>
+                var targetLine = Details.Lines.FirstOrDefault(l =>
+                    string.Equals(l.StockId, stockIdToFind, StringComparison.OrdinalIgnoreCase));
+
+                if (targetLine != null)
                 {
-                    // Небольшая задержка, чтобы DevExpress GridControl завершил первичную отрисовку строк
-                    await Task.Delay(100);
-                    SelectedLine = targetLine;
-                    RaisePropertyChanged(() => SelectedLine);
-                });
-            }
+                    InvokeOnMainThread(() =>
+                    {
+                        SelectedLine = targetLine;
+                    });
+                }
+            });
         }
     }
 
@@ -246,6 +249,12 @@ public class StockSlipDetailsViewModel :
                 }
             }
         }
+    }
+
+    public override Task<bool> OnCloseAsync()
+    {
+        CleanupSubscriptions();
+        return base.OnCloseAsync();
     }
 
     private void Lines_CollectionChanged(object sender, NotifyCollectionChangedEventArgs e)
@@ -365,5 +374,14 @@ public class StockSlipDetailsViewModel :
     {
         StockSlipDetailsViewModel detailsViewModel = this;
         await detailsViewModel._printingService.PrintStockSlip(detailsViewModel.Details, true);
+    }
+    protected override void CleanupSubscriptions()
+    {
+        if (Details?.Lines != null)
+        {
+            Details.Lines.CollectionChanged -= Lines_CollectionChanged;
+        }
+
+        base.CleanupSubscriptions();
     }
 }

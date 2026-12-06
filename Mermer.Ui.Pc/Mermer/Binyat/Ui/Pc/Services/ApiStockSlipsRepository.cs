@@ -24,15 +24,11 @@ public class ApiStockSlipsRepository : IRepository<StockSlip>, IReadOnlyReposito
     {
         if (string.IsNullOrEmpty(id)) return null;
 
-        if (_cardCache.TryGetValue(id, out var cached) && cached.Lines != null && cached.Lines.Any())
-            return cached;
-
         try
         {
             var remote = await _restClient.GetAsync<StockSlip>($"/api/catalog/slips/{id}");
             if (remote != null)
             {
-                _cardCache[remote.Id] = remote;
                 return remote;
             }
         }

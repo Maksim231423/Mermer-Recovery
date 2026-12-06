@@ -246,54 +246,110 @@ public static class PartnersEndpoints
                 ),
                 raw_moves AS (
                     SELECT 
-                        i.partner_id,
-                        COALESCE(i.office_id, @defOffice) AS office_id,
-                        i.date,
-                        CASE WHEN i.invoice_type = 'Sales' 
-                             THEN (il.quantity * (il.price * CASE 
-                                     WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                                     ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                                   END)) 
-                             ELSE 0 
-                        END AS sales,
-                        CASE WHEN i.invoice_type = 'SalesReturn' 
-                             THEN (il.quantity * (il.price * CASE 
-                                     WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                                     ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                                   END)) 
-                             ELSE 0 
-                        END AS sales_return,
-                        CASE WHEN i.invoice_type = 'Purchase' 
-                             THEN (il.quantity * (il.price * CASE 
-                                     WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                                     ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                                   END)) 
-                             ELSE 0 
-                        END AS purchase,
-                        CASE WHEN i.invoice_type = 'PurchaseReturn' 
-                             THEN (il.quantity * (il.price * CASE 
-                                     WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                                     ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                                   END)) 
-                             ELSE 0 
-                        END AS purchase_return,
-                        0::numeric AS opening,
-                        0::numeric AS revision,
-                        0::numeric AS transfer,
-                        0::numeric AS payment,
-                        0::numeric AS collection
-                    FROM invoice_lines il
-                    JOIN invoices i ON i.id = il.invoice_id
-                    LEFT JOIN LATERAL (
-                        SELECT r.multiplier, r.divider 
-                        FROM currency_rates r 
-                        WHERE r.currency_id = i.display_currency_id AND r.valid_from <= i.date 
-                        ORDER BY r.valid_from DESC LIMIT 1
-                    ) cr ON true
-                    WHERE i.partner_id IS NOT NULL 
-                      AND i.is_disabled = false
-                      AND (@singlePartner::uuid IS NULL OR i.partner_id = @singlePartner)
-                      AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(i.office_id, @defOffice) = ANY(@offices))
+                    i.partner_id,
+                    COALESCE(i.office_id, @defOffice) AS office_id,
+                    i.date,
+                    CASE WHEN i.invoice_type = 'Sales' 
+                         THEN GREATEST(0, (
+                             COALESCE((SELECT SUM(il.quantity * (il.price * CASE 
+                                 WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+                             END)) FROM invoice_lines il WHERE il.invoice_id = i.id), 0)
+                             - COALESCE((SELECT SUM(ip.amount * CASE 
+                                 WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                             END) FROM invoice_payments ip 
+                             LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                             WHERE ip.invoice_id = i.id AND ip.payment_type = 'Payment'), 0)
+                             + COALESCE((SELECT SUM(ip.amount * CASE 
+                                 WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                             END) FROM invoice_payments ip 
+                             LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                             WHERE ip.invoice_id = i.id AND ip.payment_type = 'Change'), 0)
+                         ))
+                         ELSE 0 
+                    END AS sales,
+                    CASE WHEN i.invoice_type = 'SalesReturn' 
+                         THEN GREATEST(0, (
+                             COALESCE((SELECT SUM(il.quantity * (il.price * CASE 
+                                 WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+                             END)) FROM invoice_lines il WHERE il.invoice_id = i.id), 0)
+                             - COALESCE((SELECT SUM(ip.amount * CASE 
+                                 WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                             END) FROM invoice_payments ip 
+                             LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                             WHERE ip.invoice_id = i.id AND ip.payment_type = 'Payment'), 0)
+                             + COALESCE((SELECT SUM(ip.amount * CASE 
+                                 WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                             END) FROM invoice_payments ip 
+                             LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                             WHERE ip.invoice_id = i.id AND ip.payment_type = 'Change'), 0)
+                         ))
+                         ELSE 0 
+                    END AS sales_return,
+                    CASE WHEN i.invoice_type = 'Purchase' 
+                         THEN GREATEST(0, (
+                             COALESCE((SELECT SUM(il.quantity * (il.price * CASE 
+                                 WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+                             END)) FROM invoice_lines il WHERE il.invoice_id = i.id), 0)
+                             - COALESCE((SELECT SUM(ip.amount * CASE 
+                                 WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                             END) FROM invoice_payments ip 
+                             LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                             WHERE ip.invoice_id = i.id AND ip.payment_type = 'Payment'), 0)
+                             + COALESCE((SELECT SUM(ip.amount * CASE 
+                                 WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                             END) FROM invoice_payments ip 
+                             LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                             WHERE ip.invoice_id = i.id AND ip.payment_type = 'Change'), 0)
+                         ))
+                         ELSE 0 
+                    END AS purchase,
+                    CASE WHEN i.invoice_type = 'PurchaseReturn' 
+                         THEN GREATEST(0, (
+                             COALESCE((SELECT SUM(il.quantity * (il.price * CASE 
+                                 WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+                             END)) FROM invoice_lines il WHERE il.invoice_id = i.id), 0)
+                             - COALESCE((SELECT SUM(ip.amount * CASE 
+                                 WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                             END) FROM invoice_payments ip 
+                             LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                             WHERE ip.invoice_id = i.id AND ip.payment_type = 'Payment'), 0)
+                             + COALESCE((SELECT SUM(ip.amount * CASE 
+                                 WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                 ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                             END) FROM invoice_payments ip 
+                             LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                             WHERE ip.invoice_id = i.id AND ip.payment_type = 'Change'), 0)
+                         ))
+                         ELSE 0 
+                    END AS purchase_return,
+                    0::numeric AS opening,
+                    0::numeric AS revision,
+                    0::numeric AS transfer,
+                    0::numeric AS payment,
+                    0::numeric AS collection
+                FROM invoices i
+                LEFT JOIN LATERAL (
+                    SELECT r.multiplier, r.divider 
+                    FROM currency_rates r 
+                    WHERE r.currency_id = i.display_currency_id AND r.valid_from <= i.date 
+                    ORDER BY r.valid_from DESC LIMIT 1
+                ) cr ON true
+                WHERE i.partner_id IS NOT NULL 
+                  AND i.is_disabled = false
+                  AND i.debit_credit_left_amount = true
+                  AND (@singlePartner::uuid IS NULL OR i.partner_id = @singlePartner)
+                  AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(i.office_id, @defOffice) = ANY(@offices))
 
                     UNION ALL
 
@@ -591,8 +647,6 @@ public static class PartnersEndpoints
         // 7. ПОДГРУЗКА PARTNER SLIPS
         group.MapGet("/slips", async (HttpRequest req, MermerDbContext db, CancellationToken ct) =>
         {
-
-            // 1. Получаем курсы валют (как в FundsSlips)
             var allConvertions = await GetCurrencyConvertionsAsync(db, DateTime.UtcNow, ct);
             int take = int.TryParse(req.Query["limit"], out var lVal) ? Math.Clamp(lVal, 1, 1000) : 200;
             int skip = int.TryParse(req.Query["offset"], out var oVal) ? Math.Max(0, oVal) : 0;
@@ -603,45 +657,87 @@ public static class PartnersEndpoints
             DateTime fDate = ParseSafeDate(fromStr, isTill: false);
             DateTime tDate = ParseSafeDate(tillStr, isTill: true, fromStr);
 
+            // Загружаем базовую валюту системы (USD)
+            var defCur = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault && !c.IsDisabled, ct)
+                         ?? await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => !c.IsDisabled, ct);
+            var defaultCurrencyId = defCur?.Id;
+
+            var allRates = await db.CurrencyRates.AsNoTracking().OrderByDescending(r => r.ValidFrom).ToListAsync(ct);
+
+            // Локальная функция пересчета любой валюты в базовую валюту USD
+            decimal ConvertToBase(decimal amount, Guid? currencyId, DateTime docDate)
+            {
+                if (amount == 0m || currencyId == null || currencyId == defaultCurrencyId)
+                    return amount;
+
+                var matchedRate = allRates
+                    .Where(r => r.CurrencyId == currencyId.Value && r.ValidFrom.Date <= docDate.Date)
+                    .OrderByDescending(r => r.ValidFrom)
+                    .FirstOrDefault()
+                    ?? allRates.Where(r => r.CurrencyId == currencyId.Value).OrderByDescending(r => r.ValidFrom).FirstOrDefault();
+
+                if (matchedRate != null && matchedRate.Divider != 0m)
+                {
+                    return Math.Round(amount * matchedRate.Multiplier / matchedRate.Divider, 2, MidpointRounding.AwayFromZero);
+                }
+
+                return amount;
+            }
+
             var slips = await db.PartnerSlips
-                 .AsNoTracking()
-                 .Where(s => s.Date >= fDate && s.Date <= tDate)
-                 .OrderByDescending(s => s.Date)
+                .AsNoTracking()
+                .Where(s => s.Date >= fDate && s.Date <= tDate)
+                .OrderByDescending(s => s.Date)
                 .Skip(skip)
                 .Take(take)
                 .Include(s => s.Lines)
                 .AsSplitQuery()
                 .ToListAsync(ct);
 
-            var result = slips.Select(s => new
+            var result = slips.Select(s =>
             {
-                Id = s.Id.ToString(),
-                Code = s.Code,
-                Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
-                SlipType = s.SlipType == "PartnerOpeningBalance" ? 0 : 1,
-                Type = s.SlipType,
-                OfficeId = s.OfficeId?.ToString(),
-                UserName = s.UserName ?? "admin",
-                Group = s.Group ?? string.Empty,
-                Tags = s.Tags != null ? s.Tags.ToList() : new List<string>(),
-                Description = s.Description ?? string.Empty,
-                IsDisabled = s.IsDisabled,
-                IsCompleted = s.IsCompleted,
-                DocType = "PartnerSlip",
-                DebitTotal = s.Lines?.Sum(l => l.DebitAmount) ?? 0m,
-                CreditTotal = s.Lines?.Sum(l => l.CreditAmount) ?? 0m,
-                Lines = s.Lines != null && s.Lines.Any()
-                    ? s.Lines.Select(l => (object)new
+                decimal totalDebitUsd = 0m;
+                decimal totalCreditUsd = 0m;
+
+                if (s.Lines != null && s.Lines.Any())
+                {
+                    foreach (var l in s.Lines)
                     {
-                        Id = l.Id.ToString(),
-                        PartnerId = l.PartnerId?.ToString(),
-                        DebitAmount = l.DebitAmount,
-                        DebitCurrencyId = l.DebitCurrencyId?.ToString(),
-                        CreditAmount = l.CreditAmount,
-                        CreditCurrencyId = l.CreditCurrencyId?.ToString()
-                    }).ToList()
-                    : new List<object>(),
-                CurrencyConvertions = allConvertions
+                        totalDebitUsd += ConvertToBase(l.DebitAmount, l.DebitCurrencyId ?? defaultCurrencyId, s.Date);
+                        totalCreditUsd += ConvertToBase(l.CreditAmount, l.CreditCurrencyId ?? defaultCurrencyId, s.Date);
+                    }
+                }
+
+                return new
+                {
+                    Id = s.Id.ToString(),
+                    Code = s.Code,
+                    Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    SlipType = s.SlipType == "PartnerOpeningBalance" ? 0 : 1,
+                    Type = s.SlipType,
+                    OfficeId = s.OfficeId?.ToString(),
+                    UserName = s.UserName ?? "admin",
+                    Group = s.Group ?? string.Empty,
+                    Tags = s.Tags != null ? s.Tags.ToList() : new List<string>(),
+                    Description = s.Description ?? string.Empty,
+                    IsDisabled = s.IsDisabled,
+                    IsCompleted = s.IsCompleted,
+                    DocType = "PartnerSlip",
+                    DebitTotal = totalDebitUsd,
+                    CreditTotal = totalCreditUsd,
+                    Lines = s.Lines != null && s.Lines.Any()
+                        ? s.Lines.Select(l => (object)new
+                        {
+                            Id = l.Id.ToString(),
+                            PartnerId = l.PartnerId?.ToString(),
+                            DebitAmount = l.DebitAmount,
+                            DebitCurrencyId = l.DebitCurrencyId?.ToString(),
+                            CreditAmount = l.CreditAmount,
+                            CreditCurrencyId = l.CreditCurrencyId?.ToString()
+                        }).ToList()
+                        : new List<object>(),
+                    CurrencyConvertions = allConvertions
+                };
             });
 
             var jsonOptions = new JsonSerializerOptions
@@ -1174,7 +1270,6 @@ public static class PartnersEndpoints
             var defOffice = await db.Offices.AsNoTracking().FirstOrDefaultAsync(o => !o.IsDisabled, ct);
             Guid defaultOfficeGuid = defOffice?.Id ?? Guid.Empty;
 
-            // Считываем фильтр Completed (поддерживает completed, isCompleted, IsCompleted)
             string? compStr = req.Query["completed"].FirstOrDefault()
                            ?? req.Query["isCompleted"].FirstOrDefault()
                            ?? req.Query["IsCompleted"].FirstOrDefault();
@@ -1191,49 +1286,50 @@ public static class PartnersEndpoints
             }
 
             const string sql = """
-                SELECT 
-                    (
-                        SELECT COUNT(*)
-                        FROM invoices i
-                        WHERE i.partner_id IS NOT NULL 
-                          AND (@partner::uuid IS NULL OR i.partner_id = @partner)
-                          AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(i.office_id, @defOffice) = ANY(@offices))
-                          AND i.date >= @from AND i.date <= @till
-                          AND (@completed::bool IS NULL OR i.is_completed = @completed)
-                    )
-                    +
-                    (
-                        SELECT COUNT(*)
-                        FROM partner_slip_lines psl
-                        JOIN partner_slips ps ON ps.id = psl.partner_slip_id
-                        WHERE psl.partner_id IS NOT NULL
-                          AND (@partner::uuid IS NULL OR psl.partner_id = @partner)
-                          AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ps.office_id, @defOffice) = ANY(@offices))
-                          AND ps.date >= @from AND ps.date <= @till
-                          AND (@completed::bool IS NULL OR ps.is_completed = @completed)
-                    )
-                    +
-                    (
-                        SELECT COUNT(*)
-                        FROM partner_transfer_lines ptl
-                        JOIN partner_transfers pt ON pt.id = ptl.partner_transfer_id
-                        WHERE ptl.partner_id IS NOT NULL
-                          AND (@partner::uuid IS NULL OR ptl.partner_id = @partner)
-                          AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ptl.office_id, @defOffice) = ANY(@offices))
-                          AND pt.date >= @from AND pt.date <= @till
-                          AND (@completed::bool IS NULL OR pt.is_completed = @completed)
-                    )
-                    +
-                    (
-                        SELECT COUNT(*)
-                        FROM funds_slips fs
-                        WHERE fs.partner_id IS NOT NULL
-                          AND (@partner::uuid IS NULL OR fs.partner_id = @partner)
-                          AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(fs.office_id, @defOffice) = ANY(@offices))
-                          AND fs.date >= @from AND fs.date <= @till
-                          AND (@completed::bool IS NULL OR fs.is_completed = @completed)
-                    ) AS "Count";
-                """;
+            SELECT 
+                (
+                    SELECT COUNT(*)
+                    FROM invoices i
+                    WHERE i.partner_id IS NOT NULL 
+                      AND i.debit_credit_left_amount = true
+                      AND (@partner::uuid IS NULL OR i.partner_id = @partner)
+                      AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(i.office_id, @defOffice) = ANY(@offices))
+                      AND i.date >= @from AND i.date <= @till
+                      AND (@completed::bool IS NULL OR i.is_completed = @completed)
+                )
+                +
+                (
+                    SELECT COUNT(*)
+                    FROM partner_slip_lines psl
+                    JOIN partner_slips ps ON ps.id = psl.partner_slip_id
+                    WHERE psl.partner_id IS NOT NULL
+                      AND (@partner::uuid IS NULL OR psl.partner_id = @partner)
+                      AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ps.office_id, @defOffice) = ANY(@offices))
+                      AND ps.date >= @from AND ps.date <= @till
+                      AND (@completed::bool IS NULL OR ps.is_completed = @completed)
+                )
+                +
+                (
+                    SELECT COUNT(*)
+                    FROM partner_transfer_lines ptl
+                    JOIN partner_transfers pt ON pt.id = ptl.partner_transfer_id
+                    WHERE ptl.partner_id IS NOT NULL
+                      AND (@partner::uuid IS NULL OR ptl.partner_id = @partner)
+                      AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ptl.office_id, @defOffice) = ANY(@offices))
+                      AND pt.date >= @from AND pt.date <= @till
+                      AND (@completed::bool IS NULL OR pt.is_completed = @completed)
+                )
+                +
+                (
+                    SELECT COUNT(*)
+                    FROM funds_slips fs
+                    WHERE fs.partner_id IS NOT NULL
+                      AND (@partner::uuid IS NULL OR fs.partner_id = @partner)
+                      AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(fs.office_id, @defOffice) = ANY(@offices))
+                      AND fs.date >= @from AND fs.date <= @till
+                      AND (@completed::bool IS NULL OR fs.is_completed = @completed)
+                ) AS "Count";
+            """;
 
             var connStr = db.Database.GetConnectionString();
             await using var conn = new NpgsqlConnection(connStr);
@@ -1289,165 +1385,212 @@ public static class PartnersEndpoints
             }
 
             const string sql = """
-    WITH def_cur AS (
-        SELECT @defCurId::uuid AS id
-    ),
-    filtered_invoices AS (
-        SELECT 
-            i.id, i.code, i.invoice_type, i.date, i.office_id, i.partner_id, i.user_name, i.is_completed, i.is_disabled, i.display_currency_id
-        FROM invoices i
-        WHERE i.partner_id IS NOT NULL 
-          AND (@partner::uuid IS NULL OR i.partner_id = @partner)
-          AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(i.office_id, @defOffice) = ANY(@offices))
-          AND i.date >= @from AND i.date <= @till
-          AND (@completed::bool IS NULL OR i.is_completed = @completed)
-        ORDER BY i.date ASC
-        LIMIT @take
-    ),
-    raw_actions AS (
-        SELECT 
-            fi.id::text                               AS "TransactionId",
-            fi.code                                   AS "TransactionCode",
-            fi.invoice_type                           AS "TransactionType",
-            fi.date                                   AS "TransactionDate",
-            COALESCE(fi.office_id, @defOffice)::text  AS "ActionOfficeId",
-            fi.partner_id::text                       AS "ActionPartnerId",
-            CASE WHEN fi.invoice_type IN ('Sales', 'PurchaseReturn') 
-                 THEN COALESCE((
-                     SELECT SUM(il.quantity * (il.price * CASE 
-                         WHEN fi.display_currency_id IS NULL OR fi.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                         ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                     END))
-                     FROM invoice_lines il 
-                     WHERE il.invoice_id = fi.id
-                 ), 0) 
-                 ELSE 0 END AS "ActionDebit",
-            CASE WHEN fi.invoice_type IN ('Purchase', 'SalesReturn') 
-                 THEN COALESCE((
-                     SELECT SUM(il.quantity * (il.price * CASE 
-                         WHEN fi.display_currency_id IS NULL OR fi.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                         ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                     END))
-                     FROM invoice_lines il 
-                     WHERE il.invoice_id = fi.id
-                 ), 0) 
-                 ELSE 0 END AS "ActionCredit",
-            fi.user_name                              AS "TransactionUserName",
-            fi.is_completed                           AS "TransactionIsCompleted",
-            fi.is_disabled                            AS "TransactionIsDisabled"
-        FROM filtered_invoices fi
-        LEFT JOIN LATERAL (
-            SELECT r.multiplier, r.divider 
-            FROM currency_rates r 
-            WHERE r.currency_id = fi.display_currency_id AND r.valid_from <= fi.date 
-            ORDER BY r.valid_from DESC LIMIT 1
-        ) cr ON true
-
-        UNION ALL
-
-        SELECT 
-            fs.id::text                               AS "TransactionId",
-            fs.code                                   AS "TransactionCode",
-            COALESCE(fs.funds_slip_type, 'Collection') AS "TransactionType",
-            fs.date                                   AS "TransactionDate",
-            COALESCE(fs.office_id, @defOffice)::text  AS "ActionOfficeId",
-            fs.partner_id::text                       AS "ActionPartnerId",
-            CASE WHEN fs.funds_slip_type IN ('Expense', 'Payment') 
-                 THEN COALESCE((
-                     SELECT SUM(fsl.amount * CASE 
-                         WHEN fsl.currency_id IS NULL OR fsl.currency_id = (SELECT id FROM def_cur) THEN 1.0
-                         ELSE COALESCE(line_cr.multiplier / NULLIF(line_cr.divider, 0), 1.0)
-                     END)
-                     FROM funds_slip_lines fsl 
-                     LEFT JOIN LATERAL (
-                         SELECT r.multiplier, r.divider 
-                         FROM currency_rates r 
-                         WHERE r.currency_id = fsl.currency_id AND r.valid_from <= fs.date 
-                         ORDER BY r.valid_from DESC LIMIT 1
-                     ) line_cr ON true
-                     WHERE fsl.funds_slip_id = fs.id
-                 ), 0) 
-                 ELSE 0 END AS "ActionDebit",
-            CASE WHEN fs.funds_slip_type IN ('Income', 'Collection', 'FundsOpening', 'FundsRevisionExceed') 
-                 THEN COALESCE((
-                     SELECT SUM(fsl.amount * CASE 
-                         WHEN fsl.currency_id IS NULL OR fsl.currency_id = (SELECT id FROM def_cur) THEN 1.0
-                         ELSE COALESCE(line_cr.multiplier / NULLIF(line_cr.divider, 0), 1.0)
-                     END)
-                     FROM funds_slip_lines fsl 
-                     LEFT JOIN LATERAL (
-                         SELECT r.multiplier, r.divider 
-                         FROM currency_rates r 
-                         WHERE r.currency_id = fsl.currency_id AND r.valid_from <= fs.date 
-                         ORDER BY r.valid_from DESC LIMIT 1
-                     ) line_cr ON true
-                     WHERE fsl.funds_slip_id = fs.id
-                 ), 0) 
-                 ELSE 0 END AS "ActionCredit",
-            COALESCE(fs.user_name, 'admin')           AS "TransactionUserName",
-            fs.is_completed                           AS "TransactionIsCompleted",
-            fs.is_disabled                            AS "TransactionIsDisabled"
-        FROM funds_slips fs
-        WHERE fs.partner_id IS NOT NULL 
-          AND (@partner::uuid IS NULL OR fs.partner_id = @partner)
-          AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(fs.office_id, @defOffice) = ANY(@offices))
-          AND fs.date >= @from AND fs.date <= @till
-          AND (@completed::bool IS NULL OR fs.is_completed = @completed)
-
-        UNION ALL
-
-        SELECT 
-            ps.id::text                               AS "TransactionId",
-            ps.code                                   AS "TransactionCode",
-            ps.slip_type                              AS "TransactionType",
-            ps.date                                   AS "TransactionDate",
-            COALESCE(ps.office_id, @defOffice)::text  AS "ActionOfficeId",
-            psl.partner_id::text                      AS "ActionPartnerId",
-            psl.debit_amount                          AS "ActionDebit",
-            psl.credit_amount                         AS "ActionCredit",
-            ps.user_name                              AS "TransactionUserName",
-            ps.is_completed                           AS "TransactionIsCompleted",
-            ps.is_disabled                            AS "TransactionIsDisabled"
-        FROM partner_slip_lines psl
-        JOIN partner_slips ps ON ps.id = psl.partner_slip_id
-        WHERE psl.partner_id IS NOT NULL
-          AND (@partner::uuid IS NULL OR psl.partner_id = @partner)
-          AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ps.office_id, @defOffice) = ANY(@offices))
-          AND ps.date >= @from AND ps.date <= @till
-          AND (@completed::bool IS NULL OR ps.is_completed = @completed)
-
-        UNION ALL
-
-        SELECT 
-            pt.id::text                               AS "TransactionId",
-            pt.code                                   AS "TransactionCode",
-            'PartnerTransfer'                         AS "TransactionType",
-            pt.date                                   AS "TransactionDate",
-            COALESCE(ptl.office_id, @defOffice)::text AS "ActionOfficeId",
-            ptl.partner_id::text                      AS "ActionPartnerId",
-            ptl.debit_amount                          AS "ActionDebit",
-            ptl.credit_amount                         AS "ActionCredit",
-            pt.user_name                              AS "TransactionUserName",
-            pt.is_completed                           AS "TransactionIsCompleted",
-            pt.is_disabled                            AS "TransactionIsDisabled"
-        FROM partner_transfer_lines ptl
-        JOIN partner_transfers pt ON pt.id = ptl.partner_transfer_id
-        WHERE ptl.partner_id IS NOT NULL
-          AND (@partner::uuid IS NULL OR ptl.partner_id = @partner)
-          AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ptl.office_id, @defOffice) = ANY(@offices))
-          AND pt.date >= @from AND pt.date <= @till
-          AND (@completed::bool IS NULL OR pt.is_completed = @completed)
-    )
+WITH def_cur AS (
+    SELECT @defCurId::uuid AS id
+),
+filtered_invoices AS (
     SELECT 
-        *,
-        ("ActionDebit" - "ActionCredit")::numeric(18,4) AS "ActionEffect",
-        ("ActionDebit" - "ActionCredit")::numeric(18,4) AS "ActionEffectInCustomCurrency",
-        '' AS "TransactionGroup",
-        ARRAY[]::text[] AS "TransactionTags"
-    FROM raw_actions
-    ORDER BY "TransactionDate" ASC
-    LIMIT @take;
-    """;
+        i.id, i.code, i.invoice_type, i.date, i.office_id, i.partner_id, i.user_name, i.is_completed, i.is_disabled, i.display_currency_id
+    FROM invoices i
+    WHERE i.partner_id IS NOT NULL 
+      AND i.debit_credit_left_amount = true
+      AND (@partner::uuid IS NULL OR i.partner_id = @partner)
+      AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(i.office_id, @defOffice) = ANY(@offices))
+      AND i.date >= @from AND i.date <= @till
+      AND (@completed::bool IS NULL OR i.is_completed = @completed)
+    ORDER BY i.date ASC
+    LIMIT @take
+),
+invoice_totals AS (
+    SELECT 
+        fi.id,
+        COALESCE((
+            SELECT SUM(il.quantity * (il.price * CASE 
+                WHEN fi.display_currency_id IS NULL OR fi.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
+                ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+            END))
+            FROM invoice_lines il 
+            WHERE il.invoice_id = fi.id
+        ), 0) AS lines_total,
+        COALESCE((
+            SELECT SUM(ip.amount * CASE 
+                WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+            END)
+            FROM invoice_payments ip
+            LEFT JOIN LATERAL (
+                SELECT r.multiplier, r.divider 
+                FROM currency_rates r 
+                WHERE r.currency_id = ip.currency_id AND r.valid_from <= fi.date 
+                ORDER BY r.valid_from DESC LIMIT 1
+            ) pcr ON true
+            WHERE ip.invoice_id = fi.id AND ip.payment_type = 'Payment'
+        ), 0) AS pay_total,
+        COALESCE((
+            SELECT SUM(ip.amount * CASE 
+                WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+            END)
+            FROM invoice_payments ip
+            LEFT JOIN LATERAL (
+                SELECT r.multiplier, r.divider 
+                FROM currency_rates r 
+                WHERE r.currency_id = ip.currency_id AND r.valid_from <= fi.date 
+                ORDER BY r.valid_from DESC LIMIT 1
+            ) pcr ON true
+            WHERE ip.invoice_id = fi.id AND ip.payment_type = 'Change'
+        ), 0) AS change_total
+    FROM filtered_invoices fi
+    LEFT JOIN LATERAL (
+        SELECT r.multiplier, r.divider 
+        FROM currency_rates r 
+        WHERE r.currency_id = fi.display_currency_id AND r.valid_from <= fi.date 
+        ORDER BY r.valid_from DESC LIMIT 1
+    ) cr ON true
+),
+raw_actions AS (
+    SELECT 
+        fi.id::text                               AS "TransactionId",
+        fi.code                                   AS "TransactionCode",
+        fi.invoice_type                           AS "TransactionType",
+        (fi.date AT TIME ZONE 'UTC')              AS "TransactionDate",
+        COALESCE(fi.office_id, @defOffice)::text  AS "ActionOfficeId",
+        fi.partner_id::text                       AS "ActionPartnerId",
+        CASE WHEN fi.invoice_type IN ('Sales', 'PurchaseReturn') 
+             THEN GREATEST(0, it.lines_total - it.pay_total + it.change_total)
+             ELSE 0 END AS "ActionDebit",
+        CASE WHEN fi.invoice_type IN ('Purchase', 'SalesReturn') 
+             THEN GREATEST(0, it.lines_total - it.pay_total + it.change_total)
+             ELSE 0 END AS "ActionCredit",
+        fi.user_name                              AS "TransactionUserName",
+        fi.is_completed                           AS "TransactionIsCompleted",
+        fi.is_disabled                            AS "TransactionIsDisabled"
+    FROM filtered_invoices fi
+    JOIN invoice_totals it ON it.id = fi.id
+
+    UNION ALL
+
+    SELECT 
+        fs.id::text                               AS "TransactionId",
+        fs.code                                   AS "TransactionCode",
+        COALESCE(fs.funds_slip_type, 'Collection') AS "TransactionType",
+        (fs.date AT TIME ZONE 'UTC')              AS "TransactionDate",
+        COALESCE(fs.office_id, @defOffice)::text  AS "ActionOfficeId",
+        fs.partner_id::text                       AS "ActionPartnerId",
+        CASE WHEN fs.funds_slip_type IN ('Expense', 'Payment') 
+             THEN COALESCE((
+                 SELECT SUM(fsl.amount * CASE 
+                     WHEN fsl.currency_id IS NULL OR fsl.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                     ELSE COALESCE(line_cr.multiplier / NULLIF(line_cr.divider, 0), 1.0)
+                 END)
+                 FROM funds_slip_lines fsl 
+                 LEFT JOIN LATERAL (
+                     SELECT r.multiplier, r.divider 
+                     FROM currency_rates r 
+                     WHERE r.currency_id = fsl.currency_id AND r.valid_from <= fs.date 
+                     ORDER BY r.valid_from DESC LIMIT 1
+                 ) line_cr ON true
+                 WHERE fsl.funds_slip_id = fs.id
+             ), 0) 
+             ELSE 0 END AS "ActionDebit",
+        CASE WHEN fs.funds_slip_type IN ('Income', 'Collection', 'FundsOpening', 'FundsRevisionExceed') 
+             THEN COALESCE((
+                 SELECT SUM(fsl.amount * CASE 
+                     WHEN fsl.currency_id IS NULL OR fsl.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                     ELSE COALESCE(line_cr.multiplier / NULLIF(line_cr.divider, 0), 1.0)
+                 END)
+                 FROM funds_slip_lines fsl 
+                 LEFT JOIN LATERAL (
+                     SELECT r.multiplier, r.divider 
+                     FROM currency_rates r 
+                     WHERE r.currency_id = fsl.currency_id AND r.valid_from <= fs.date 
+                     ORDER BY r.valid_from DESC LIMIT 1
+                 ) line_cr ON true
+                 WHERE fsl.funds_slip_id = fs.id
+             ), 0) 
+             ELSE 0 END AS "ActionCredit",
+        COALESCE(fs.user_name, 'admin')           AS "TransactionUserName",
+        fs.is_completed                           AS "TransactionIsCompleted",
+        fs.is_disabled                            AS "TransactionIsDisabled"
+    FROM funds_slips fs
+    WHERE fs.partner_id IS NOT NULL 
+      AND (@partner::uuid IS NULL OR fs.partner_id = @partner)
+      AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(fs.office_id, @defOffice) = ANY(@offices))
+      AND fs.date >= @from AND fs.date <= @till
+      AND (@completed::bool IS NULL OR fs.is_completed = @completed)
+
+    UNION ALL
+
+    SELECT 
+        ps.id::text                               AS "TransactionId",
+        ps.code                                   AS "TransactionCode",
+        ps.slip_type                              AS "TransactionType",
+        (ps.date AT TIME ZONE 'UTC')              AS "TransactionDate",
+        COALESCE(ps.office_id, @defOffice)::text  AS "ActionOfficeId",
+        psl.partner_id::text                      AS "ActionPartnerId",
+        psl.debit_amount                          AS "ActionDebit",
+        psl.credit_amount                         AS "ActionCredit",
+        ps.user_name                              AS "TransactionUserName",
+        ps.is_completed                           AS "TransactionIsCompleted",
+        ps.is_disabled                            AS "TransactionIsDisabled"
+    FROM partner_slip_lines psl
+    JOIN partner_slips ps ON ps.id = psl.partner_slip_id
+    WHERE psl.partner_id IS NOT NULL
+      AND (@partner::uuid IS NULL OR psl.partner_id = @partner)
+      AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ps.office_id, @defOffice) = ANY(@offices))
+      AND ps.date >= @from AND ps.date <= @till
+      AND (@completed::bool IS NULL OR ps.is_completed = @completed)
+
+    UNION ALL
+
+SELECT 
+    ps.id::text                               AS "TransactionId",
+    ps.code                                   AS "TransactionCode",
+    ps.slip_type                              AS "TransactionType",
+    (ps.date AT TIME ZONE 'UTC')              AS "TransactionDate",
+    COALESCE(ps.office_id, @defOffice)::text  AS "ActionOfficeId",
+    psl.partner_id::text                      AS "ActionPartnerId",
+    (psl.debit_amount * CASE 
+        WHEN psl.debit_currency_id IS NULL OR psl.debit_currency_id = (SELECT id FROM def_cur) THEN 1.0
+        ELSE COALESCE(d_cr.multiplier / NULLIF(d_cr.divider, 0), 1.0)
+    END)::numeric(18,4)                       AS "ActionDebit",
+    (psl.credit_amount * CASE 
+        WHEN psl.credit_currency_id IS NULL OR psl.credit_currency_id = (SELECT id FROM def_cur) THEN 1.0
+        ELSE COALESCE(c_cr.multiplier / NULLIF(c_cr.divider, 0), 1.0)
+    END)::numeric(18,4)                       AS "ActionCredit",
+    ps.user_name                              AS "TransactionUserName",
+    ps.is_completed                           AS "TransactionIsCompleted",
+    ps.is_disabled                            AS "TransactionIsDisabled"
+FROM partner_slip_lines psl
+JOIN partner_slips ps ON ps.id = psl.partner_slip_id
+LEFT JOIN LATERAL (
+    SELECT r.multiplier, r.divider 
+    FROM currency_rates r 
+    WHERE r.currency_id = psl.debit_currency_id AND r.valid_from <= ps.date 
+    ORDER BY r.valid_from DESC LIMIT 1
+) d_cr ON true
+LEFT JOIN LATERAL (
+    SELECT r.multiplier, r.divider 
+    FROM currency_rates r 
+    WHERE r.currency_id = psl.credit_currency_id AND r.valid_from <= ps.date 
+    ORDER BY r.valid_from DESC LIMIT 1
+) c_cr ON true
+WHERE psl.partner_id IS NOT NULL
+  AND (@partner::uuid IS NULL OR psl.partner_id = @partner)
+  AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ps.office_id, @defOffice) = ANY(@offices))
+  AND ps.date >= @from AND ps.date <= @till
+  AND (@completed::bool IS NULL OR ps.is_completed = @completed)
+  )
+SELECT 
+    *,
+    ("ActionDebit" - "ActionCredit")::numeric(18,4) AS "ActionEffect",
+    ("ActionDebit" - "ActionCredit")::numeric(18,4) AS "ActionEffectInCustomCurrency",
+    '' AS "TransactionGroup",
+    ARRAY[]::text[] AS "TransactionTags"
+FROM raw_actions
+ORDER BY "TransactionDate" ASC
+LIMIT @take;
+""";
 
             var connStr = db.Database.GetConnectionString();
             await using var conn = new NpgsqlConnection(connStr);
@@ -1456,23 +1599,32 @@ public static class PartnersEndpoints
                 new { partner = pGuid, offices = targetOfficeGuids, defOffice = defaultOfficeGuid, defCurId = defaultCurrencyId, from = fUtc, till = tUtc, completed, take },
                 cancellationToken: ct));
 
-            var result = rawList.Select(r => new
+            var result = rawList.Select(r =>
             {
-                TransactionId = (string)r.TransactionId,
-                TransactionCode = (string)r.TransactionCode,
-                TransactionType = (string)r.TransactionType,
-                TransactionDate = ((DateTime)r.TransactionDate).ToString("yyyy-MM-ddTHH:mm:ss"),
-                ActionOfficeId = (string)r.ActionOfficeId,
-                ActionPartnerId = (string)r.ActionPartnerId,
-                ActionDebit = (decimal)r.ActionDebit,
-                ActionCredit = (decimal)r.ActionCredit,
-                ActionEffect = (decimal)r.ActionEffect,
-                ActionEffectInCustomCurrency = (decimal)r.ActionEffectInCustomCurrency,
-                TransactionUserName = (string)r.TransactionUserName,
-                TransactionGroup = (string)r.TransactionGroup,
-                TransactionTags = (string[])r.TransactionTags,
-                TransactionIsCompleted = (bool)r.TransactionIsCompleted,
-                TransactionIsDisabled = (bool)r.TransactionIsDisabled
+                DateTime dtRaw = r.TransactionDate is DateTimeOffset dto
+                    ? dto.UtcDateTime
+                    : r.TransactionDate is DateTime dt
+                        ? (dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt)
+                        : Convert.ToDateTime(r.TransactionDate);
+
+                return new
+                {
+                    TransactionId = (string)r.TransactionId,
+                    TransactionCode = (string)r.TransactionCode,
+                    TransactionType = (string)r.TransactionType,
+                    TransactionDate = dtRaw.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    ActionOfficeId = (string)r.ActionOfficeId,
+                    ActionPartnerId = (string)r.ActionPartnerId,
+                    ActionDebit = (decimal)r.ActionDebit,
+                    ActionCredit = (decimal)r.ActionCredit,
+                    ActionEffect = (decimal)r.ActionEffect,
+                    ActionEffectInCustomCurrency = (decimal)r.ActionEffectInCustomCurrency,
+                    TransactionUserName = (string)r.TransactionUserName,
+                    TransactionGroup = (string)r.TransactionGroup,
+                    TransactionTags = (string[])r.TransactionTags,
+                    TransactionIsCompleted = (bool)r.TransactionIsCompleted,
+                    TransactionIsDisabled = (bool)r.TransactionIsDisabled
+                };
             }).ToList();
 
             var jsonOptions = new JsonSerializerOptions

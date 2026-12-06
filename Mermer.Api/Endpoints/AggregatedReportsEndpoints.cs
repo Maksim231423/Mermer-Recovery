@@ -28,7 +28,6 @@ public static class AggregatedReportsEndpoints
 
             DateTime dateFrom = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddMonths(-1), DateTimeKind.Utc);
             DateTime dateTill = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(1), DateTimeKind.Utc);
-
             DateTime? parsedFrom = null;
 
             if (!string.IsNullOrEmpty(fromStr))
@@ -46,32 +45,26 @@ public static class AggregatedReportsEndpoints
             if (!string.IsNullOrEmpty(tillStr))
             {
                 var clean = tillStr.Replace(" ", "+").Trim();
-                DateTime? parsedTill = null;
+                DateTime rawTillDate = default;
+                bool parsed = false;
 
                 if (DateTimeOffset.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtoT))
-                    parsedTill = dtoT.DateTime;
-                else if (DateTime.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var pt))
-                    parsedTill = pt;
-
-                if (parsedTill.HasValue)
                 {
-                    var dt = parsedTill.Value;
+                    rawTillDate = dtoT.DateTime;
+                    parsed = true;
+                }
+                else if (DateTime.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var pt))
+                {
+                    rawTillDate = pt;
+                    parsed = true;
+                }
 
-                    // Если время 00:00:00:
-                    // Проверяем, прислал ли клиент уже следующий день (DateFilterTillInclusive)
-                    if (dt.TimeOfDay == TimeSpan.Zero)
-                    {
-                        if (parsedFrom.HasValue && dt.Date > parsedFrom.Value.Date)
-                        {
-                            // Клиент уже передал начало следующего дня для условия date < @till — второй раз AddDays НЕ делаем!
-                        }
-                        else
-                        {
-                            dt = dt.Date.AddDays(1);
-                        }
-                    }
-
-                    dateTill = DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+                if (parsed)
+                {
+                    if (rawTillDate.TimeOfDay == TimeSpan.Zero && (!parsedFrom.HasValue || rawTillDate.Date <= parsedFrom.Value.Date))
+                        dateTill = DateTime.SpecifyKind(rawTillDate.Date.AddDays(1), DateTimeKind.Utc);
+                    else
+                        dateTill = DateTime.SpecifyKind(rawTillDate, DateTimeKind.Utc);
                 }
             }
 
@@ -107,38 +100,71 @@ public static class AggregatedReportsEndpoints
             var connStr = db.Database.GetConnectionString();
             await using var conn = new NpgsqlConnection(connStr);
 
-            // 1. Склады и Номенклатура (Stocks)
+            // 1. Склады и Номенклатура (Stocks) в стоимостном (денежном) выражении
             const string stocksSql = """
-                WITH target_wh AS (
+                WITH def_cur AS (
+                    SELECT @defCurId::uuid AS id
+                ),
+                target_wh AS (
                     SELECT id FROM warehouses 
                     WHERE (cardinality(@offices) = 0 OR office_id = ANY(@offices)) 
                       AND is_disabled = false
                 ),
+                latest_prices AS (
+                    SELECT DISTINCT ON (sp.stock_id) 
+                        sp.stock_id, 
+                        (sp.price * CASE 
+                            WHEN sp.currency_id IS NULL OR sp.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                            ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+                        END) AS price
+                    FROM stock_prices sp
+                    LEFT JOIN LATERAL (
+                        SELECT r.multiplier, r.divider 
+                        FROM currency_rates r 
+                        WHERE r.currency_id = sp.currency_id AND r.valid_from <= sp.valid_from 
+                        ORDER BY r.valid_from DESC LIMIT 1
+                    ) cr ON true
+                    ORDER BY sp.stock_id, sp.valid_from DESC
+                ),
                 raw_moves AS (
-                    -- Накладные
-                    SELECT i.date, i.invoice_type AS type, il.quantity AS qty,
+                    -- Накладные (Сумма = Количество * Цена с переводом в базовую валюту)
+                    SELECT i.date, i.invoice_type AS type, 
+                           (il.quantity * (il.price * CASE 
+                               WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
+                               ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+                           END)) AS amt,
                            (i.invoice_type IN ('Purchase', 'SalesReturn')) AS is_inc
                     FROM invoice_lines il
                     JOIN invoices i ON i.id = il.invoice_id
+                    LEFT JOIN LATERAL (
+                        SELECT r.multiplier, r.divider 
+                        FROM currency_rates r 
+                        WHERE r.currency_id = i.display_currency_id AND r.valid_from <= i.date 
+                        ORDER BY r.valid_from DESC LIMIT 1
+                    ) cr ON true
                     WHERE (cardinality(@offices) = 0 OR i.warehouse_id IN (SELECT id FROM target_wh))
                       AND i.is_completed = true AND i.is_disabled = false
 
                     UNION ALL
 
-                    -- Ордера
-                    SELECT s.date, s.slip_type AS type, sl.quantity AS qty,
+                    -- Ордера (Оприходование / Списание / Инвентаризация по актуальным ценам)
+                    SELECT s.date, s.slip_type AS type, 
+                           (sl.quantity * COALESCE(lp.price, 0)) AS amt,
                            (s.slip_type IN ('StockOpening', 'RevisionExceed')) AS is_inc
                     FROM stock_slip_lines sl
                     JOIN stock_slips s ON s.id = sl.stock_slip_id
+                    LEFT JOIN latest_prices lp ON lp.stock_id = sl.stock_id
                     WHERE (cardinality(@offices) = 0 OR s.warehouse_id IN (SELECT id FROM target_wh))
                       AND s.is_completed = true
 
                     UNION ALL
 
                     -- Перемещения расход
-                    SELECT t.date, 'StockTransferSource' AS type, tl.quantity AS qty, false AS is_inc
+                    SELECT t.date, 'StockTransferSource' AS type, 
+                           (tl.quantity * COALESCE(lp.price, 0)) AS amt, false AS is_inc
                     FROM stock_transfer_lines tl
                     JOIN stock_transfers t ON t.id = tl.stock_transfer_id
+                    LEFT JOIN latest_prices lp ON lp.stock_id = tl.stock_id
                     WHERE (cardinality(@offices) = 0 OR t.warehouse_id IN (SELECT id FROM target_wh))
                       AND t.is_completed = true AND t.is_disabled = false
 
@@ -146,17 +172,18 @@ public static class AggregatedReportsEndpoints
 
                     -- Перемещения приход
                     SELECT t.date, 'StockTransferDestination' AS type, 
-                           COALESCE(NULLIF(tl.received_quantity, 0), tl.quantity) AS qty, true AS is_inc
+                           (COALESCE(NULLIF(tl.received_quantity, 0), tl.quantity) * COALESCE(lp.price, 0)) AS amt, true AS is_inc
                     FROM stock_transfer_lines tl
                     JOIN stock_transfers t ON t.id = tl.stock_transfer_id
+                    LEFT JOIN latest_prices lp ON lp.stock_id = tl.stock_id
                     WHERE (cardinality(@offices) = 0 OR t.destination_warehouse_id IN (SELECT id FROM target_wh))
                       AND t.is_completed = true AND t.is_disabled = false
                 )
                 SELECT 
                     type,
-                    SUM(CASE WHEN is_inc THEN qty ELSE 0 END)::numeric(18,4) AS income,
-                    SUM(CASE WHEN NOT is_inc THEN qty ELSE 0 END)::numeric(18,4) AS expense,
-                    SUM(CASE WHEN is_inc THEN qty ELSE -qty END)::numeric(18,4) AS effect,
+                    SUM(CASE WHEN is_inc THEN amt ELSE 0 END)::numeric(18,4) AS income,
+                    SUM(CASE WHEN NOT is_inc THEN amt ELSE 0 END)::numeric(18,4) AS expense,
+                    SUM(CASE WHEN is_inc THEN amt ELSE -amt END)::numeric(18,4) AS effect,
                     false AS is_starting
                 FROM raw_moves
                 WHERE date >= @from AND date < @till
@@ -168,7 +195,7 @@ public static class AggregatedReportsEndpoints
                     '__START__' AS type,
                     0 AS income,
                     0 AS expense,
-                    COALESCE(SUM(CASE WHEN is_inc THEN qty ELSE -qty END), 0)::numeric(18,4) AS effect,
+                    COALESCE(SUM(CASE WHEN is_inc THEN amt ELSE -amt END), 0)::numeric(18,4) AS effect,
                     true AS is_starting
                 FROM raw_moves
                 WHERE date < @from;

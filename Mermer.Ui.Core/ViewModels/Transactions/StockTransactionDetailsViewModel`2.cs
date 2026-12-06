@@ -42,6 +42,7 @@ public class StockTransactionDetailsViewModel<T, TLine> :
     private readonly IStocksRepository _stocksRepository;
     private Decimal _addQuantity = 1M;
     private ObservableCollection<Stock> _stocksCache;
+    private Dictionary<string, Stock> _stocksCacheDict = new Dictionary<string, Stock>(StringComparer.OrdinalIgnoreCase);
     private bool _allowReporting;
     private IEnumerable<CopyCreateLine> _stockLineCopies;
     private IMvxAsyncCommand _forceCloseCommand;
@@ -103,6 +104,7 @@ public class StockTransactionDetailsViewModel<T, TLine> :
     protected override async Task PreLoad()
     {
         this.StocksCache = new ObservableCollection<Stock>();
+        this._stocksCacheDict.Clear();
 
         // 1. Инициализируем базовые вещи безопасно без лишних параллельных гонок
         await base.PreLoad();
@@ -250,17 +252,26 @@ public class StockTransactionDetailsViewModel<T, TLine> :
     protected Stock GetFromStocksCache(string stockId)
     {
         if (string.IsNullOrEmpty(stockId)) return null;
+        if (this._stocksCacheDict.TryGetValue(stockId, out var stock))
+            return stock;
         return this.StocksCache?.FirstOrDefault(x => x.Id == stockId);
     }
 
     protected async Task<Stock> GetFromStocksCacheAsync(string stockId)
     {
         if (string.IsNullOrEmpty(stockId)) return null;
-        Stock cached = this.StocksCache?.FirstOrDefault(x => x.Id == stockId);
+        if (this._stocksCacheDict.TryGetValue(stockId, out var cached))
+            return cached;
+
+        cached = this.StocksCache?.FirstOrDefault(x => x.Id == stockId);
         if (cached == null)
         {
             cached = await this._stocksRepository.GetAsync(stockId);
-            if (cached != null) this.StocksCache.Add(cached);
+            if (cached != null)
+            {
+                this.StocksCache.Add(cached);
+                this._stocksCacheDict[cached.Id] = cached;
+            }
         }
         return cached;
     }
@@ -304,6 +315,11 @@ public class StockTransactionDetailsViewModel<T, TLine> :
 
         // Обновляем коллекцию ОДИН раз, а не на каждый найденный товар
         StocksCache = new ObservableCollection<Stock>(loadedStocks);
+
+        this._stocksCacheDict = loadedStocks
+    .Where(s => s != null && !string.IsNullOrEmpty(s.Id))
+    .GroupBy(s => s.Id, StringComparer.OrdinalIgnoreCase)
+    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
     }
 
     protected async Task UpdateStocksCacheByCodeAsync(params string[] stockCodes)
@@ -425,6 +441,7 @@ public class StockTransactionDetailsViewModel<T, TLine> :
                     var result = this.UserInteractionService.ShowMessage("Warning", "Are you sure you want to close? Changes will be lost.", UserInteractionType.YesNoCancel);
                     if (result != true) return;
                 }
+                CleanupSubscriptions();
                 await this.NavigationService.Close(this);
             });
         }
@@ -520,6 +537,40 @@ public class StockTransactionDetailsViewModel<T, TLine> :
         Status = null;
         SuspendLoading = false;
         IsBusy = false;
+    }
+
+    protected virtual void CleanupSubscriptions()
+    {
+        if (this.Details != null)
+        {
+            this.Details.StockUnitConverterRequested -= StockUnitConverter;
+        }
+
+        if (this.StockSearcher != null)
+        {
+            this.StockSearcher.ResultSelected -= this.StockSearcher_ResultSelected;
+        }
+
+        if (this.CopyCreate != null)
+        {
+            this.CopyCreate.GetLines = null;
+        }
+    }
+
+    public override async Task<bool> OnCloseAsync()
+    {
+        bool closed = await base.OnCloseAsync();
+        if (closed)
+        {
+            CleanupSubscriptions();
+        }
+        return closed;
+    }
+
+    public override void Dispose()
+    {
+        CleanupSubscriptions();
+        base.Dispose();
     }
 
     public class LineImport

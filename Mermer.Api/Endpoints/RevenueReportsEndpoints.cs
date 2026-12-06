@@ -22,8 +22,9 @@ public static class RevenueReportsEndpoints
 
         group.MapGet("/", async (HttpRequest req, MermerDbContext db, CancellationToken ct) =>
         {
-            string? fromStr = req.Query["dateFrom"].FirstOrDefault();
-            string? tillStr = req.Query["dateTill"].FirstOrDefault();
+            // Поддерживаем как dateFrom/dateTill, так и from/till
+            string? fromStr = req.Query["dateFrom"].FirstOrDefault() ?? req.Query["from"].FirstOrDefault();
+            string? tillStr = req.Query["dateTill"].FirstOrDefault() ?? req.Query["till"].FirstOrDefault();
 
             DateTime dateFrom = ParseSafeDate(fromStr, isTill: false);
             DateTime dateTill = ParseSafeDate(tillStr, isTill: true, fromStr);
@@ -130,6 +131,29 @@ public static class RevenueReportsEndpoints
                       AND i.invoice_type IN ('Purchase', 'StockOpening', 'PurchaseReturn')
                     GROUP BY il.stock_id
                 ),
+                -- ПОСЛЕДНЯЯ РЕАЛЬНАЯ ЗАКУПКА ПО ВСЕЙ КОМПАНИИ (для товаров, пришедших по трансферу)
+                last_company_purchases AS (
+                    SELECT DISTINCT ON (il.stock_id)
+                        il.stock_id,
+                        (il.price * CASE 
+                            WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
+                            ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+                        END) AS price
+                    FROM invoice_lines il
+                    JOIN invoices i ON i.id = il.invoice_id
+                    LEFT JOIN LATERAL (
+                        SELECT r.multiplier, r.divider 
+                        FROM currency_rates r 
+                        WHERE r.currency_id = i.display_currency_id AND r.valid_from <= i.date 
+                        ORDER BY r.valid_from DESC LIMIT 1
+                    ) cr ON true
+                    WHERE il.stock_id IN (SELECT DISTINCT stock_id FROM target_sales)
+                      AND i.is_completed = true
+                      AND i.is_disabled = false
+                      AND i.invoice_type = 'Purchase'
+                      AND il.price > 0
+                    ORDER BY il.stock_id, i.date DESC
+                ),
                 latest_prices AS (
                     SELECT DISTINCT ON (sp.stock_id) 
                         sp.stock_id, 
@@ -165,7 +189,7 @@ public static class RevenueReportsEndpoints
                     WHERE src_l.id IN (SELECT DISTINCT source_id FROM target_sales WHERE source_id IS NOT NULL)
                 )
                 SELECT 
-                    ts.date                                                                         AS "Date",
+                    (ts.date AT TIME ZONE 'UTC')                                                    AS "Date",
                     ts.warehouse_id::text                                                           AS "WarehouseId",
                     ts.stock_id::text                                                               AS "StockId",
                     COALESCE(s.code, '')                                                            AS "StockCode",
@@ -173,7 +197,14 @@ public static class RevenueReportsEndpoints
                     COALESCE(s.type, '')                                                            AS "StockType",
                     COALESCE(s.group_name, '')                                                      AS "StockGroup",
                     ts.signed_qty                                                                   AS "Quantity",
-                    (ts.signed_qty * COALESCE(sc.converted_cost, ap.avg_cost, 0))::numeric(18,4)   AS "InitialCosts",
+                    -- ЦЕПОЧКА ПОИСКА СЕБЕСТОИМОСТИ: Source -> Средняя закупка -> Последняя закупка компании -> Прайс -> 0
+                    (ts.signed_qty * COALESCE(
+                        NULLIF(sc.converted_cost, 0), 
+                        NULLIF(ap.avg_cost, 0), 
+                        NULLIF(lcp.price, 0), 
+                        lp.price, 
+                        0
+                    ))::numeric(18,4)                                                               AS "InitialCosts",
                     0::numeric(18,4)                                                                AS "OverheadsCosts",
                     COALESCE(lp.price, 0)::numeric(18,4)                                           AS "RecommendedPrice",
                     ts.actual_price::numeric(18,4)                                                  AS "ActualPrice"
@@ -181,6 +212,7 @@ public static class RevenueReportsEndpoints
                 LEFT JOIN stocks s ON s.id = ts.stock_id
                 LEFT JOIN source_costs sc ON sc.source_line_id = ts.source_id
                 LEFT JOIN avg_purchases ap ON ap.stock_id = ts.stock_id
+                LEFT JOIN last_company_purchases lcp ON lcp.stock_id = ts.stock_id
                 LEFT JOIN latest_prices lp ON lp.stock_id = ts.stock_id
                 ORDER BY ts.date;
                 """;
@@ -192,24 +224,31 @@ public static class RevenueReportsEndpoints
                 new { whs = whIds, from = dateFrom, till = dateTill, defCurId = defaultCurrencyId, limit, offset },
                 cancellationToken: ct));
 
-            var results = rawResults.Select(r => new
+            var results = rawResults.Select(r =>
             {
-                Date = r.Date is DateTime dt
-                    ? DateTime.SpecifyKind(dt, DateTimeKind.Unspecified).ToString("yyyy-MM-ddTHH:mm:ss")
-                    : ((DateTimeOffset)r.Date).DateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
-                WarehouseId = (string)r.WarehouseId,
-                StockId = (string)r.StockId,
-                StockCode = (string)r.StockCode,
-                StockName = (string)r.StockName,
-                StockUnit = "",
-                StockType = (string)r.StockType,
-                StockGroup = (string)r.StockGroup,
-                StockTags = new List<string>(),
-                Quantity = (decimal)r.Quantity,
-                InitialCosts = Math.Round((decimal)r.InitialCosts, 2, MidpointRounding.AwayFromZero),
-                OverheadsCosts = Math.Round((decimal)r.OverheadsCosts, 2, MidpointRounding.AwayFromZero),
-                RecommendedPrice = Math.Round((decimal)r.RecommendedPrice, 2, MidpointRounding.AwayFromZero),
-                ActualPrice = Math.Round((decimal)r.ActualPrice, 2, MidpointRounding.AwayFromZero)
+                DateTime dtRaw = r.Date is DateTimeOffset dto
+                    ? dto.UtcDateTime
+                    : r.Date is DateTime dt
+                        ? (dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt)
+                        : Convert.ToDateTime(r.Date);
+
+                return new
+                {
+                    Date = dtRaw.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    WarehouseId = (string)r.WarehouseId,
+                    StockId = (string)r.StockId,
+                    StockCode = (string)r.StockCode,
+                    StockName = (string)r.StockName,
+                    StockUnit = "",
+                    StockType = (string)r.StockType,
+                    StockGroup = (string)r.StockGroup,
+                    StockTags = new List<string>(),
+                    Quantity = (decimal)r.Quantity,
+                    InitialCosts = Math.Round((decimal)r.InitialCosts, 2, MidpointRounding.AwayFromZero),
+                    OverheadsCosts = Math.Round((decimal)r.OverheadsCosts, 2, MidpointRounding.AwayFromZero),
+                    RecommendedPrice = Math.Round((decimal)r.RecommendedPrice, 2, MidpointRounding.AwayFromZero),
+                    ActualPrice = Math.Round((decimal)r.ActualPrice, 2, MidpointRounding.AwayFromZero)
+                };
             }).ToList();
 
             return Results.Ok(results);
@@ -264,11 +303,8 @@ public static class RevenueReportsEndpoints
                     }
                 }
 
-                if (fromParsed && dt.Date > fDt.Date)
-                {
-                    // Клиент уже передал начало следующего дня для условия date < @till
-                }
-                else
+                // Если клиент уже передал начало следующего дня (dt > from) — второй раз AddDays(1) не делаем
+                if (!fromParsed || dt.Date <= fDt.Date)
                 {
                     dt = dt.Date.AddDays(1);
                 }

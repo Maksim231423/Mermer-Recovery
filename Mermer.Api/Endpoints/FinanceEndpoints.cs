@@ -1547,10 +1547,13 @@ public static class FinanceEndpoints
             if (depGuids.Any())
                 invoicesQuery = invoicesQuery.Where(i => depGuids.Contains(i.DepositoryId.Value));
 
-            // Считаем все строки оплат (Payment + Change)
-            int invoicePaymentsLines = await invoicesQuery.SelectMany(i => i.Payments).CountAsync(ct);
-            // Плюс накладные без явных записей оплат (где берется 1 строка из итогов товара)
-            int invoicesWithoutPayments = await invoicesQuery.CountAsync(i => !i.Payments.Any() && i.Lines.Any(), ct);
+            // Должно быть (добавляем проверку !i.DebitCreditLeftAmount и фильтруем нулевые оплаты):
+            int invoicePaymentsLines = await invoicesQuery
+                .SelectMany(i => i.Payments)
+                .CountAsync(p => p.Amount > 0, ct);
+
+            int invoicesWithoutPayments = await invoicesQuery
+                .CountAsync(i => !i.DebitCreditLeftAmount && !i.Payments.Any(p => p.Amount > 0) && i.Lines.Any(), ct);
 
             int invoicesCount = invoicePaymentsLines + invoicesWithoutPayments;
 
@@ -1630,8 +1633,8 @@ public static class FinanceEndpoints
 
                 if (matchedRate != null && matchedRate.Divider != 0m)
                 {
-                    // Округляем до 4 знаков, чтобы не терять точность при обратной конвертации
-                    return Math.Round(amount * matchedRate.Multiplier / matchedRate.Divider, 4, MidpointRounding.AwayFromZero);
+                    // Передаем полную точность decimal, чтобы обратный пересчет вернул исходные 40.00
+                    return amount * matchedRate.Multiplier / matchedRate.Divider;
                 }
 
                 return amount;
@@ -1874,33 +1877,31 @@ public static class FinanceEndpoints
                 bool isIncome = inv.InvoiceType == "Sales" || inv.InvoiceType == "PurchaseReturn";
                 var docDate = inv.Date.UtcDateTime;
 
-                if (inv.Payments != null && inv.Payments.Any())
+                var validPayments = inv.Payments?
+            .Where(p => p.Amount > 0)
+            .ToList() ?? new List<Mermer.Data.Postgres.Entities.InvoicePaymentEntity>();
+
+                if (validPayments.Any())
                 {
-                    foreach (var pay in inv.Payments)
+                    foreach (var pay in validPayments)
                     {
                         var payCurId = pay.CurrencyId ?? inv.DisplayCurrencyId ?? defaultCurrencyId;
                         decimal basePayAmount = ConvertToBaseCurrency(pay.Amount, payCurId, docDate);
 
-                        // Проверяем, является ли запись сдачей покупателю
                         bool isChange = string.Equals(pay.PaymentType, "Change", StringComparison.OrdinalIgnoreCase);
 
-                        // Для продажи (Sales): платеж покупателя — это Income, а сдача покупателю — это Expense!
                         decimal income = 0m;
                         decimal expense = 0m;
 
-                        if (isIncome) // Sales, PurchaseReturn
+                        if (isIncome)
                         {
-                            if (isChange)
-                                expense = basePayAmount; // Сдача выходит из кассы
-                            else
-                                income = basePayAmount;  // Внесенные деньги заходят в кассу
+                            if (isChange) expense = basePayAmount;
+                            else income = basePayAmount;
                         }
-                        else // Purchase, SalesReturn
+                        else
                         {
-                            if (isChange)
-                                income = basePayAmount;  // Сдача, полученная нами от поставщика
-                            else
-                                expense = basePayAmount; // Оплата поставщику
+                            if (isChange) income = basePayAmount;
+                            else expense = basePayAmount;
                         }
 
                         actions.Add(new
@@ -1931,6 +1932,10 @@ public static class FinanceEndpoints
                 }
                 else
                 {
+                    // Если накладная отдана в долг ("на запись") и фактических оплат нет — в кассу деньги НЕ поступали!
+                    if (inv.DebitCreditLeftAmount)
+                        continue;
+
                     decimal rawTotal = inv.Lines != null && inv.Lines.Any()
                         ? inv.Lines.Sum(l => l.Quantity * l.Price)
                         : 0m;

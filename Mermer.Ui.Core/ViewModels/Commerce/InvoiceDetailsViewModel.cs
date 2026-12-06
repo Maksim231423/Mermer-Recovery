@@ -96,15 +96,16 @@ public class InvoiceDetailsViewModel :
             if (Details == null || string.IsNullOrEmpty(Details.PartnerId))
                 return false;
 
-            // Если в чеке есть неоплаченный остаток или отмечена запись в долг
-            if (Details.DisplayLeftTotal > 0 || Details.DebitCreditLeftAmount)
+            // 1. Если кассир нажал (или сохранил) галочку "Effect Balance" — показываем всегда
+            if (Details.DebitCreditLeftAmount)
                 return true;
 
-            // Если чек полностью оплачен (эффект на баланс нулевой) — скрываем 3-й блок
-            if (Details.IsPayed && Details.DisplayDebitTotal == 0m && Details.DisplayCreditTotal == 0m)
-                return false;
+            // 2. Если есть неоплаченный остаток к доплате
+            if (Details.DocumentLeftTotal > 0)
+                return true;
 
-            return Details.DisplayDebitTotal != 0m || Details.DisplayCreditTotal != 0m;
+            // 3. Если есть ненулевой эффект (в валюте чека Document...)
+            return Details.DocumentDebitTotal != 0m || Details.DocumentCreditTotal != 0m;
         }
     }
 
@@ -340,6 +341,7 @@ public class InvoiceDetailsViewModel :
             RaisePropertyChanged(() => Details);
             RaisePropertyChanged(() => PartnerBalanceToDate);
             RaisePropertyChanged(() => PartnerBalanceResult);
+            RaisePropertyChanged(() => CanShowPartnerBalance);
             RaisePropertyChanged(() => CanCreateAggregatedStockOrder);
             RaisePropertyChanged(() => CanShowNewPrices);
             RaisePropertyChanged(() => CanChangeDate);

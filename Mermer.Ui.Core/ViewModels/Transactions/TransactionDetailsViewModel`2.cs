@@ -124,7 +124,15 @@ public class TransactionDetailsViewModel<T, TLine> : TransactionDetailsViewModel
     protected override Task PreLoad()
     {
         this.CanChangeDate = !(this.Authorizer is ITransactionAuthorizer<T> authorizer) || authorizer.CanChangeDate();
-        return Task.WhenAll(base.PreLoad(), this.LoadFacetsAsync(), this.Currencies.Initialize(), Task.Run((Func<Task>)(async () => this.AppSettings = await this.Configurator.GetConfigAsync<AppSettings>())));
+        var currenciesTask = (this.Currencies != null && (this.Currencies.List == null || !this.Currencies.List.Any()))
+            ? this.Currencies.Initialize()
+            : Task.CompletedTask;
+
+        return Task.WhenAll(
+            base.PreLoad(),
+            this.LoadFacetsAsync(),
+            currenciesTask,
+            Task.Run(async () => this.AppSettings = await this.Configurator.GetConfigAsync<AppSettings>()));
     }
 
     protected override async Task PostLoad()
@@ -134,10 +142,12 @@ public class TransactionDetailsViewModel<T, TLine> : TransactionDetailsViewModel
         // ── АВТОМАТИЧЕСКАЯ ФИЛЬТРАЦИЯ СКЛАДОВ, КАСС И ОФИСОВ ДЛЯ ВСЕХ ОКОН ──
         ApplyAccountSecurityFilters();
 
+        Details.CurrencyConverterRequested -= CurrencyConverter;
         Details.CurrencyConverterRequested += CurrencyConverter;
+        Details.AmountFormatterRequested -= AmountFormatter;
         Details.AmountFormatterRequested += AmountFormatter;
+        Details.DefaultCurrencyIdRequested -= DefaultCurrencyIdProvider;
         Details.DefaultCurrencyIdRequested += DefaultCurrencyIdProvider;
-        Details.RaiseChangeEvents = false;
 
         if (string.IsNullOrEmpty(this.ItemId) || string.IsNullOrEmpty(Details.DisplayCurrencyId))
         {
@@ -146,6 +156,7 @@ public class TransactionDetailsViewModel<T, TLine> : TransactionDetailsViewModel
 
         this._initialDisplayCurrencyId = Details.DisplayCurrencyId;
 
+        Details.PropertyChanged -= Details_PropertyChanged;
         Details.PropertyChanged += Details_PropertyChanged;
 
         if (Details.Lines == null)
@@ -308,5 +319,32 @@ public class TransactionDetailsViewModel<T, TLine> : TransactionDetailsViewModel
             return this.AppSettings.DefaultCurrencyId;
 
         return this.Currencies?.List?.SingleOrDefault(x => x.IsDefault)?.Id;
+    }
+
+    private void UnsubscribeDetailsEvents()
+    {
+        if (this.Details != null)
+        {
+            this.Details.CurrencyConverterRequested -= CurrencyConverter;
+            this.Details.AmountFormatterRequested -= AmountFormatter;
+            this.Details.DefaultCurrencyIdRequested -= DefaultCurrencyIdProvider;
+            this.Details.PropertyChanged -= Details_PropertyChanged;
+        }
+    }
+
+    public override async Task<bool> OnCloseAsync()
+    {
+        bool closed = await base.OnCloseAsync();
+        if (closed)
+        {
+            UnsubscribeDetailsEvents();
+        }
+        return closed;
+    }
+
+    public override void Dispose()
+    {
+        UnsubscribeDetailsEvents();
+        base.Dispose();
     }
 }

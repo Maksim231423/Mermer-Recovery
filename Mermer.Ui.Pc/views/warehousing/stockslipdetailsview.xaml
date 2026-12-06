@@ -94,14 +94,16 @@
                                 <dxg:GridControlBand Header="{Localize Stock}">
                                     <dxg:GridColumn Style="{StaticResource GridRowNo}"/>
                                     <dxg:GridColumn FieldName="StockId" ReadOnly="true" AllowEditing="False"
-                                  TotalSummaryContentStyle="{StaticResource LinesCountSummaryStyle}" Header="{Localize Code}">
+              TotalSummaryContentStyle="{StaticResource LinesCountSummaryStyle}" Header="{Localize Code}">
                                         <dxg:ColumnBase.EditSettings>
-                                            <dxe:ComboBoxEditSettings DisplayMember="Code" ValueMember="Id" ItemsSource="{Binding StocksCache}"/>
+                                            <dxe:ComboBoxEditSettings DisplayMember="Code" ValueMember="Id" ItemsSource="{Binding StocksCache}"
+                                  AllowDefaultButton="False" AutoComplete="False" IsTextEditable="False"/>
                                         </dxg:ColumnBase.EditSettings>
                                     </dxg:GridColumn>
                                     <dxg:GridColumn FieldName="StockId" Width="700" ReadOnly="true" AllowEditing="False" Header="{Localize Name}">
                                         <dxg:ColumnBase.EditSettings>
-                                            <dxe:ComboBoxEditSettings DisplayMember="Name" ValueMember="Id" ItemsSource="{Binding StocksCache}"/>
+                                            <dxe:ComboBoxEditSettings DisplayMember="Name" ValueMember="Id" ItemsSource="{Binding StocksCache}"
+                                  AllowDefaultButton="False" AutoComplete="False" IsTextEditable="False"/>
                                         </dxg:ColumnBase.EditSettings>
                                     </dxg:GridColumn>
                                 </dxg:GridControlBand>
@@ -143,7 +145,7 @@
                             </dxg:GridControl.Bands>
                             <dxg:GridControl.View>
                                 <dxg:TableView AutoWidth="true" ShowGroupPanel="false" ShowTotalSummary="true" NewItemRowPosition="None"
-                               hlp:GridExtender.ForceTotalSummaryUpdate="true" AllowEditing="{Binding HasSaveAccess}"/>
+                                   hlp:GridExtender.ForceTotalSummaryUpdate="true" AllowEditing="{Binding HasSaveAccess}"/>
                             </dxg:GridControl.View>
                             <dxg:GridControl.TotalSummary>
                                 <dxg:GridSummaryItem FieldName="StockId" SummaryType="Count" DisplayFormat="{}{0}"/>
