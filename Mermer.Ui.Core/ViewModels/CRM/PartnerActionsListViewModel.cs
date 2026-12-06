@@ -59,6 +59,18 @@ public class PartnerActionsListViewModel :
         this.Types = new LocalizedTransactionTypes("Repricing");
         this.Currencies = currencies;
         try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
+        // ДОБАВИТЬ ЭТОТ БЛОК:
+        // Сразу задаем дефолтный офис до старта любых асинхронных загрузок
+        try
+        {
+            var appSettings = this._configurator.GetConfig<AppSettings>();
+            if (!string.IsNullOrEmpty(appSettings?.DefaultOfficeId))
+            {
+                this._officeId = appSettings.DefaultOfficeId;
+                this._selectedOfficeIds = new List<object> { appSettings.DefaultOfficeId };
+            }
+        }
+        catch { }
     }
 
     public virtual string CurrencyId
@@ -268,16 +280,47 @@ public class PartnerActionsListViewModel :
             }
             else
             {
-                this._selectedOfficeIds = null;
-                this._officeId = null;
+                var appSettings = this._configurator.GetConfig<AppSettings>();
+                string defaultOfficeId = appSettings?.DefaultOfficeId;
+
+                if (!string.IsNullOrEmpty(defaultOfficeId) &&
+                    this.Offices?.List != null &&
+                    this.Offices.List.Any(o => o.Id == defaultOfficeId && !o.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, o.Id)))
+                {
+                    this._officeId = defaultOfficeId;
+                    this._selectedOfficeIds = new List<object> { defaultOfficeId };
+                }
+                else
+                {
+                    var firstAllowed = this.Offices?.List?.FirstOrDefault(o => !o.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, o.Id));
+                    if (firstAllowed != null)
+                    {
+                        this._officeId = firstAllowed.Id;
+                        this._selectedOfficeIds = new List<object> { firstAllowed.Id };
+                    }
+                    else
+                    {
+                        this._selectedOfficeIds = null;
+                        this._officeId = null;
+                    }
+                }
+
                 this._selectedOffice = null;
                 this.RaisePropertyChanged(nameof(SelectedOfficeIds));
                 this.RaisePropertyChanged(nameof(OfficeId));
                 this.RaisePropertyChanged(nameof(SelectedOffice));
                 this.RaisePropertyChanged(nameof(OfficeIds));
             }
+
             _loaded = true;
+
+            // ОБЯЗАТЕЛЬНО: Пересчитываем боковые фильтры-счетчики уже с точно примененным офисом!
+            if (this.Filters != null && this.Filters.Any())
+            {
+                await Task.WhenAll(this.Filters.Select(f => f.Initialize()));
+            }
         }
+
         CurrencyId = null;
     }
 

@@ -31,7 +31,7 @@ public static class StockRevisionsEndpoints
             string? fromStr = req.Query["from"].FirstOrDefault();
             string? tillStr = req.Query["till"].FirstOrDefault();
 
-            var query = db.StockRevisions.AsNoTracking().Where(r => !r.IsDisabled);
+            var query = db.StockRevisions.AsNoTracking();
 
             if (!string.IsNullOrEmpty(fromStr))
             {
@@ -80,10 +80,6 @@ public static class StockRevisionsEndpoints
             if (req.Query.ContainsKey("isDisabled") && bool.TryParse(req.Query["isDisabled"], out var disVal))
             {
                 query = query.Where(r => r.IsDisabled == disVal);
-            }
-            else
-            {
-                query = query.Where(r => !r.IsDisabled);
             }
 
             if (req.Query.ContainsKey("isCompleted") && bool.TryParse(req.Query["isCompleted"], out var compVal))
@@ -343,7 +339,7 @@ public static class StockRevisionsEndpoints
                 {
                     var groups = await db.StockRevisions
                         .AsNoTracking()
-                        .Where(x => !string.IsNullOrEmpty(x.GroupName) && !x.IsDisabled)
+                        .Where(x => !string.IsNullOrEmpty(x.GroupName))
                         .GroupBy(x => x.GroupName!)
                         .Select(g => new { Key = g.Key, Count = g.Count() })
                         .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
@@ -354,7 +350,7 @@ public static class StockRevisionsEndpoints
                 {
                     var allTags = await db.StockRevisions
                         .AsNoTracking()
-                        .Where(x => x.Tags != null && x.Tags.Length > 0 && !x.IsDisabled)
+                        .Where(x => x.Tags != null && x.Tags.Length > 0)
                         .Select(x => x.Tags)
                         .ToListAsync(ct);
 
@@ -372,10 +368,10 @@ public static class StockRevisionsEndpoints
                     var weekStart = todayStart.AddDays(-7);
                     var monthStart = new DateTimeOffset(new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.Zero);
 
-                    var countToday = await db.StockRevisions.CountAsync(r => !r.IsDisabled && r.Date >= todayStart, ct);
-                    var countWeek = await db.StockRevisions.CountAsync(r => !r.IsDisabled && r.Date >= weekStart, ct);
-                    var countMonth = await db.StockRevisions.CountAsync(r => !r.IsDisabled && r.Date >= monthStart, ct);
-                    var countAll = await db.StockRevisions.CountAsync(r => !r.IsDisabled, ct);
+                    var countToday = await db.StockRevisions.CountAsync(r => r.Date >= todayStart, ct);
+                    var countWeek = await db.StockRevisions.CountAsync(r => r.Date >= weekStart, ct);
+                    var countMonth = await db.StockRevisions.CountAsync(r => r.Date >= monthStart, ct);
+                    var countAll = await db.StockRevisions.CountAsync(r => true, ct);
 
                     result[field] = new Dictionary<string, int>
                     {

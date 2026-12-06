@@ -163,7 +163,7 @@ public static class ExpensesEndpoints
             var result = new Dictionary<string, Dictionary<string, int>>();
 
             var typeDict = await db.Expenses.AsNoTracking()
-                .Where(x => !string.IsNullOrEmpty(x.Type) && !x.IsDisabled)
+                .Where(x => !string.IsNullOrEmpty(x.Type))
                 .GroupBy(x => x.Type!)
                 .Select(g => new { Key = g.Key, Count = g.Count() })
                 .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
@@ -175,7 +175,7 @@ public static class ExpensesEndpoints
             }
 
             var groupDict = await db.Expenses.AsNoTracking()
-                .Where(x => !string.IsNullOrEmpty(x.Group) && !x.IsDisabled)
+                .Where(x => !string.IsNullOrEmpty(x.Group))
                 .GroupBy(x => x.Group!)
                 .Select(g => new { Key = g.Key, Count = g.Count() })
                 .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
@@ -187,7 +187,7 @@ public static class ExpensesEndpoints
             }
 
             var allTags = await db.Expenses.AsNoTracking()
-                .Where(x => x.Tags != null && x.Tags.Length > 0 && !x.IsDisabled)
+                .Where(x => x.Tags != null && x.Tags.Length > 0)
                 .Select(x => x.Tags)
                 .ToListAsync(ct);
 

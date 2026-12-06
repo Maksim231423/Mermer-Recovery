@@ -100,40 +100,62 @@ public class StockTransactionDetailsViewModel<T, TLine> :
 
     public void Prepare(IEnumerable<CopyCreateLine> parameter) => this._stockLineCopies = parameter;
 
-    protected override Task PreLoad()
+    protected override async Task PreLoad()
     {
         this.StocksCache = new ObservableCollection<Stock>();
 
-        // Запуск инициализации поисковика в фоне без блокировки открытия формы
-        _ = Task.Run(async () =>
-        {
-            try
-            {
-                await this.StockSearcher.Initialize();
-            }
-            catch { }
-        });
+        // 1. Инициализируем базовые вещи безопасно без лишних параллельных гонок
+        await base.PreLoad();
 
-        // Инициализируем только базовые справочники складов
-        return Task.WhenAll(base.PreLoad(), this.Warehouses.Initialize());
+        if (this.Warehouses != null)
+        {
+            await this.Warehouses.Initialize();
+        }
+
+        // Инициализацию поиска товаров уводим полностью в фоновый поток без блокировки формы
+        if (this.StockSearcher != null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    await this.StockSearcher.Initialize();
+                }
+                catch { }
+            });
+        }
     }
 
     protected override async Task OnLoad()
     {
         await base.OnLoad();
-        ConnectionSettings configAsync = await Configurator.GetConfigAsync<ConnectionSettings>();
-        AllowReporting = configAsync.AllowReporting;
 
-        if (!string.IsNullOrEmpty(ItemId) || !string.IsNullOrEmpty(Details.WarehouseId))
+        try
+        {
+            ConnectionSettings configAsync = await Configurator.GetConfigAsync<ConnectionSettings>();
+            if (configAsync != null)
+            {
+                AllowReporting = configAsync.AllowReporting;
+            }
+        }
+        catch { }
+
+        if (!string.IsNullOrEmpty(ItemId) || !string.IsNullOrEmpty(Details?.WarehouseId))
             return;
 
-        Details.WarehouseId = AppSettings.DefaultWarehouseId;
+        if (Details != null)
+        {
+            Details.WarehouseId = AppSettings?.DefaultWarehouseId;
+        }
     }
 
     protected override async Task PostLoad()
     {
         await base.PostLoad();
 
+        if (Details == null) return;
+
+        Details.StockUnitConverterRequested -= StockUnitConverter;
         Details.StockUnitConverterRequested += StockUnitConverter;
 
         if (Details.StockUnitConvertions == null)
@@ -152,14 +174,25 @@ public class StockTransactionDetailsViewModel<T, TLine> :
             }
         }
 
-        StockSearcher.WarehouseId = Details.WarehouseId;
-        StockSearcher.CurrencyId = Details.DisplayCurrencyId;
-        StockSearcher.ShowLastPurchasePrice = AppSettings.ShowLastPurchasePriceOnSearch;
+        if (StockSearcher != null)
+        {
+            StockSearcher.WarehouseId = Details.WarehouseId;
+            StockSearcher.CurrencyId = Details.DisplayCurrencyId;
+            StockSearcher.ShowLastPurchasePrice = AppSettings?.ShowLastPurchasePriceOnSearch ?? false;
+        }
 
-        await LoadStocksCache();
+        // Загружаем кэш товаров только если в документе РЕАЛЬНО есть строки
+        if (Details.Lines != null && Details.Lines.Any())
+        {
+            await LoadStocksCache();
+        }
+
         Details.RaisePropertyChanged("LineQuantitiesSum");
 
-        Warehouses.Filter = w => !w.IsDisabled || w.Id == Details.WarehouseId;
+        if (Warehouses != null)
+        {
+            Warehouses.Filter = w => !w.IsDisabled || w.Id == Details.WarehouseId;
+        }
     }
 
     public override async Task Initialize()
@@ -199,8 +232,19 @@ public class StockTransactionDetailsViewModel<T, TLine> :
 
     private async Task LoadStocksCache()
     {
-        await UpdateStocksCacheAsync(Details.Lines.Select(x => x.StockId).ToArray());
-        RaisePropertyChanged(() => StocksCache);
+        if (Details?.Lines == null || !Details.Lines.Any()) return;
+
+        var ids = Details.Lines
+            .Select(x => x.StockId)
+            .Where(id => !string.IsNullOrEmpty(id))
+            .Distinct()
+            .ToArray();
+
+        if (ids.Any())
+        {
+            await UpdateStocksCacheAsync(ids);
+            RaisePropertyChanged(() => StocksCache);
+        }
     }
 
     protected Stock GetFromStocksCache(string stockId)
@@ -223,15 +267,43 @@ public class StockTransactionDetailsViewModel<T, TLine> :
 
     protected async Task UpdateStocksCacheAsync(params string[] stockIds)
     {
-        string[] array = stockIds.Distinct().Where(id => !string.IsNullOrEmpty(id) && !StocksCache.Any(sc => sc.Id == id)).ToArray();
+        if (stockIds == null || stockIds.Length == 0) return;
+
+        if (StocksCache == null)
+            StocksCache = new ObservableCollection<Stock>();
+
+        var existingIds = new HashSet<string>(StocksCache.Select(sc => sc.Id), StringComparer.OrdinalIgnoreCase);
+        string[] array = stockIds
+            .Where(id => !string.IsNullOrEmpty(id) && !existingIds.Contains(id))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
 
         if (!array.Any())
             return;
 
-        foreach (Stock stock in await _stocksRepository.GetListAsync(array))
+        var loadedStocks = new List<Stock>(StocksCache);
+
+        // Разбиваем на батчи по 100 ID, чтобы не перегружать память и не превышать лимиты запросов
+        for (int i = 0; i < array.Length; i += 100)
         {
-            if (stock != null) StocksCache.Add(stock);
+            string[] batch = array.Skip(i).Take(100).ToArray();
+            try
+            {
+                var result = await _stocksRepository.GetListAsync(batch);
+                if (result != null)
+                {
+                    foreach (Stock stock in result)
+                    {
+                        if (stock != null && existingIds.Add(stock.Id))
+                            loadedStocks.Add(stock);
+                    }
+                }
+            }
+            catch { }
         }
+
+        // Обновляем коллекцию ОДИН раз, а не на каждый найденный товар
+        StocksCache = new ObservableCollection<Stock>(loadedStocks);
     }
 
     protected async Task UpdateStocksCacheByCodeAsync(params string[] stockCodes)

@@ -117,10 +117,9 @@ public class StockBalancesByStatusesListViewModel : ListViewModelBaseWithFilter<
             if (this._selectedWarehouseIds != null && value != null && this._selectedWarehouseIds.SequenceEqual(value))
                 return;
 
-            if (!this.SetProperty(ref this._selectedWarehouseIds, value ?? new List<object>(), nameof(SelectedWarehouseIds)))
-                return;
-
-            this.RaisePropertyChanged(() => this.WarehouseIds);
+            this._selectedWarehouseIds = value ?? new List<object>();
+            this.RaisePropertyChanged(nameof(SelectedWarehouseIds));
+            this.RaisePropertyChanged(nameof(WarehouseIds));
 
             if (!this.IsBusy && this._loaded)
             {
@@ -214,6 +213,9 @@ public class StockBalancesByStatusesListViewModel : ListViewModelBaseWithFilter<
                 var firstAllowed = this.Warehouses?.List?.FirstOrDefault(w => AccountSecurityHelper.CanRead(this._loginService, w.Id));
                 this._selectedWarehouseIds = firstAllowed != null ? new List<object> { firstAllowed.Id } : new List<object>();
             }
+
+            this.RaisePropertyChanged(nameof(SelectedWarehouseIds));
+            this.RaisePropertyChanged(nameof(WarehouseIds));
 
             var defCurr = Currencies.List.FirstOrDefault(x => x.IsDefault)
                           ?? Currencies.List.FirstOrDefault(x => string.Equals(x.Name, "USD", StringComparison.OrdinalIgnoreCase))

@@ -47,7 +47,7 @@ public static class SpendingEndpoints
 
             var query = db.ExpenseSlips
                 .AsNoTracking()
-                .Where(s => s.Date >= startDate && s.Date <= endDate && !s.IsDisabled);
+                .Where(s => s.Date >= startDate && s.Date <= endDate);
 
             if (Guid.TryParse(depositoryId, out var depGuid))
                 query = query.Where(s => s.DepositoryId == depGuid);
@@ -124,7 +124,7 @@ public static class SpendingEndpoints
 
             var query = db.ExpenseSlips
                 .AsNoTracking()
-                .Where(s => !s.IsDisabled && s.Date >= startDate && s.Date <= endDate);
+                .Where(s => s.Date >= startDate && s.Date <= endDate);
 
             if (Guid.TryParse(depositoryId, out var depGuid))
                 query = query.Where(s => s.DepositoryId == depGuid);
@@ -373,7 +373,7 @@ public static class SpendingEndpoints
             var monthStart = new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc);
             var pastMonthStart = monthStart.AddMonths(-1);
 
-            var baseQuery = db.ExpenseSlips.AsNoTracking().Where(s => !s.IsDisabled);
+            var baseQuery = db.ExpenseSlips.AsNoTracking();
 
             var countToday = await baseQuery.CountAsync(s => s.Date >= todayStart && s.Date < tomorrowStart, ct);
             var countYesterday = await baseQuery.CountAsync(s => s.Date >= yesterdayStart && s.Date < todayStart, ct);
@@ -429,7 +429,7 @@ public static class SpendingEndpoints
 
             var query = db.ExpenseSlips
                 .AsNoTracking()
-                .Where(s => s.Date >= startDate && s.Date <= endDate && !s.IsDisabled);
+                .Where(s => s.Date >= startDate && s.Date <= endDate);
 
             if (depGuids.Any())
                 query = query.Where(s => s.DepositoryId.HasValue && depGuids.Contains(s.DepositoryId.Value));
@@ -477,7 +477,7 @@ public static class SpendingEndpoints
             var query = db.ExpenseSlips
                 .Include(s => s.Lines)
                 .AsNoTracking()
-                .Where(s => s.Date >= startDate && s.Date <= endDate && !s.IsDisabled);
+                .Where(s => s.Date >= startDate && s.Date <= endDate);
 
             if (depGuids.Any())
                 query = query.Where(s => s.DepositoryId.HasValue && depGuids.Contains(s.DepositoryId.Value));

@@ -220,8 +220,22 @@ public class ExpenseActionsListViewModel : ListViewModelBaseWithFilterDate<Expen
 
         if (!this._loaded)
         {
-            this._selectedDepositoryIds = null;
-            this._depositoryId = null;
+            var appSettings = this._configurator.GetConfig<AppSettings>();
+            string defaultDepId = appSettings?.DefaultDepositoryId;
+
+            if (!string.IsNullOrEmpty(defaultDepId) &&
+                this.Depositories?.List != null &&
+                this.Depositories.List.Any(d => d.Id == defaultDepId && !d.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, d.Id)))
+            {
+                this._depositoryId = defaultDepId;
+                this._selectedDepositoryIds = new List<object> { defaultDepId };
+            }
+            else
+            {
+                this._selectedDepositoryIds = null;
+                this._depositoryId = null;
+            }
+
             this._selectedDepository = null;
             this.RaisePropertyChanged(nameof(SelectedDepositoryIds));
             this.RaisePropertyChanged(nameof(DepositoryId));

@@ -39,10 +39,6 @@ public static class StockOrdersEndpoints
             {
                 query = query.Where(o => o.IsDisabled == disVal);
             }
-            else
-            {
-                query = query.Where(o => !o.IsDisabled);
-            }
 
             if (req.Query.ContainsKey("isCompleted") && bool.TryParse(req.Query["isCompleted"], out var compVal))
             {
@@ -120,10 +116,6 @@ public static class StockOrdersEndpoints
             if (req.Query.ContainsKey("isDisabled") && bool.TryParse(req.Query["isDisabled"], out var disVal))
             {
                 query = query.Where(o => o.IsDisabled == disVal);
-            }
-            else
-            {
-                query = query.Where(o => !o.IsDisabled);
             }
 
             if (req.Query.ContainsKey("isCompleted") && bool.TryParse(req.Query["isCompleted"], out var compVal))
@@ -219,7 +211,7 @@ public static class StockOrdersEndpoints
                 {
                     var groups = await db.StockOrders
                         .AsNoTracking()
-                        .Where(x => !string.IsNullOrEmpty(x.GroupName) && !x.IsDisabled)
+                        .Where(x => !string.IsNullOrEmpty(x.GroupName))
                         .GroupBy(x => x.GroupName!)
                         .Select(g => new { Key = g.Key, Count = g.Count() })
                         .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
@@ -230,7 +222,7 @@ public static class StockOrdersEndpoints
                 {
                     var allTags = await db.StockOrders
                         .AsNoTracking()
-                        .Where(x => x.Tags != null && x.Tags.Length > 0 && !x.IsDisabled)
+                        .Where(x => x.Tags != null && x.Tags.Length > 0)
                         .Select(x => x.Tags)
                         .ToListAsync(ct);
 
@@ -248,10 +240,10 @@ public static class StockOrdersEndpoints
                     var weekStart = todayStart.AddDays(-7);
                     var monthStart = new DateTimeOffset(new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.Zero);
 
-                    var countToday = await db.StockOrders.CountAsync(r => !r.IsDisabled && r.Date >= todayStart, ct);
-                    var countWeek = await db.StockOrders.CountAsync(r => !r.IsDisabled && r.Date >= weekStart, ct);
-                    var countMonth = await db.StockOrders.CountAsync(r => !r.IsDisabled && r.Date >= monthStart, ct);
-                    var countAll = await db.StockOrders.CountAsync(r => !r.IsDisabled, ct);
+                    var countToday = await db.StockOrders.CountAsync(r => r.Date >= todayStart, ct);
+                    var countWeek = await db.StockOrders.CountAsync(r => r.Date >= weekStart, ct);
+                    var countMonth = await db.StockOrders.CountAsync(r => r.Date >= monthStart, ct);
+                    var countAll = await db.StockOrders.CountAsync(ct);
 
                     result[field] = new Dictionary<string, int>
                     {

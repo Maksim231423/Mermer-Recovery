@@ -96,7 +96,7 @@ public static class RevenueReportsEndpoints
                     WHERE i.is_completed = true 
                       AND i.is_disabled = false
                       AND i.warehouse_id = ANY(@whs)
-                      AND i.date >= @from AND i.date <= @till
+                      AND i.date >= @from AND i.date < @till
                       AND i.invoice_type IN ('Sales', 'SalesReturn')
                       AND il.stock_id IS NOT NULL
                     ORDER BY i.date DESC
@@ -194,7 +194,9 @@ public static class RevenueReportsEndpoints
 
             var results = rawResults.Select(r => new
             {
-                Date = ((DateTime)r.Date).ToString("yyyy-MM-ddTHH:mm:ss"),
+                Date = r.Date is DateTime dt
+                    ? DateTime.SpecifyKind(dt, DateTimeKind.Unspecified).ToString("yyyy-MM-ddTHH:mm:ss")
+                    : ((DateTimeOffset)r.Date).DateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                 WarehouseId = (string)r.WarehouseId,
                 StockId = (string)r.StockId,
                 StockCode = (string)r.StockCode,
@@ -264,11 +266,11 @@ public static class RevenueReportsEndpoints
 
                 if (fromParsed && dt.Date > fDt.Date)
                 {
-                    dt = dt.AddTicks(-1);
+                    // Клиент уже передал начало следующего дня для условия date < @till
                 }
                 else
                 {
-                    dt = dt.Date.AddDays(1).AddTicks(-1);
+                    dt = dt.Date.AddDays(1);
                 }
             }
             return DateTime.SpecifyKind(dt, DateTimeKind.Utc);

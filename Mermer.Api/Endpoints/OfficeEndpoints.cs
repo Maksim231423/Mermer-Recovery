@@ -23,7 +23,6 @@ public static class OfficeEndpoints
         {
             var offices = await db.Offices
                 .AsNoTracking()
-                .Where(o => !o.IsDisabled)
                 .Select(o => new { o.Region, o.Tags })
                 .ToListAsync(ct);
 

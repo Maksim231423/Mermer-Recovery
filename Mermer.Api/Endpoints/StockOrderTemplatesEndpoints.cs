@@ -28,7 +28,6 @@ public static class StockOrderTemplatesEndpoints
 
             var list = await db.StockOrderTemplates
                 .AsNoTracking()
-                .Where(t => !t.IsDisabled)
                 .OrderBy(t => t.Name)
                 .Skip(skip)
                 .Take(take)
@@ -85,14 +84,14 @@ public static class StockOrderTemplatesEndpoints
         {
             var allGroups = await db.StockOrderTemplates
                 .AsNoTracking()
-                .Where(x => !string.IsNullOrEmpty(x.GroupName) && !x.IsDisabled)
+                .Where(x => !string.IsNullOrEmpty(x.GroupName))
                 .GroupBy(x => x.GroupName!)
                 .Select(g => new { Key = g.Key, Count = g.Count() })
                 .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
 
             var tagsList = await db.StockOrderTemplates
                 .AsNoTracking()
-                .Where(x => x.Tags != null && x.Tags.Length > 0 && !x.IsDisabled)
+                .Where(x => x.Tags != null && x.Tags.Length > 0)
                 .Select(x => x.Tags)
                 .ToListAsync(ct);
 

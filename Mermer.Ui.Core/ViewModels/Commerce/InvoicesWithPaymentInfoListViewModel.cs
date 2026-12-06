@@ -24,6 +24,7 @@ using System.Linq;
 using System.Linq.Expressions;
 using System.Threading.Tasks;
 using System.Windows.Input;
+using Mermer.Authorization.Services;
 
 #nullable disable
 namespace Mermer.Ui.Core.ViewModels.Commerce;
@@ -37,19 +38,22 @@ public class InvoicesWithPaymentInfoListViewModel :
   private string _partnerId;
   private string _officeId;
   private bool _initialized;
+    private readonly ILoginService _loginService;
 
-  public InvoicesWithPaymentInfoListViewModel(
+    public InvoicesWithPaymentInfoListViewModel(
     IMvxMessenger messenger,
     IConfigurator configurator,
     Reference<Office> offices,
     Reference<Partner> partners,
     IInvoicesRepository repository,
     IMvxNavigationService navigationService,
-    IUserInteractionService userInteractionService)
+    IUserInteractionService userInteractionService,
+    ILoginService loginService)
     : base(messenger, navigationService, userInteractionService)
   {
     this._repository = repository;
     this._configurator = configurator;
+    this._loginService = loginService;
     this._messageToken = messenger.Subscribe<DocumentModified<Invoice>>((Action<DocumentModified<Invoice>>) (async m => await this.Initialize()), MvxReference.Strong);
     this.Offices = offices;
     this.Partners = partners;
@@ -93,52 +97,119 @@ public class InvoicesWithPaymentInfoListViewModel :
     }
   }
 
-  public virtual string OfficeId
-  {
-    get => this._officeId;
-    set
+    public virtual string OfficeId
     {
-      if (this.SetProperty<string>(ref this._officeId, value, nameof (OfficeId)) && !this.IsBusy)
-        this.ReInitialize();
-      this.RaisePropertyChanged<string>((Expression<Func<string>>) (() => this.SubCaption));
+        get => this._officeId;
+        set
+        {
+            if (this.SetProperty<string>(ref this._officeId, value, nameof(OfficeId)) && !this.IsBusy)
+                this.ReInitialize();
+            this.RaisePropertyChanged<string>((Expression<Func<string>>)(() => this.SubCaption));
+        }
     }
-  }
 
-  private async void ReInitialize() => await this.Initialize();
-
-  protected override Task PreLoad()
-  {
-    if (!this._initialized)
+    // ДОБАВИТЬ ЭТО СВОЙСТВО:
+    private string SafeOfficeId
     {
-      this.OfficeId = this._configurator.GetConfig<AppSettings>().DefaultOfficeId;
-      this._initialized = true;
+        get
+        {
+            if (!string.IsNullOrEmpty(this.OfficeId))
+            {
+                return AccountSecurityHelper.CanRead(this._loginService, this.OfficeId)
+                    ? this.OfficeId
+                    : "__NO_ACCESS__";
+            }
+
+            if (this._loginService?.Session == null || this._loginService.Session.IsAdmin)
+                return null;
+
+            var allowedOffices = this.Offices?.List?
+                .Where(o => !o.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, o.Id))
+                .Select(o => o.Id)
+                .ToList();
+
+            if (allowedOffices != null && allowedOffices.Count == 1)
+                return allowedOffices[0];
+
+            return null;
+        }
     }
-    return Task.WhenAll(base.PreLoad(), this.Partners.Initialize(), this.Offices.Initialize());
-  }
 
-  protected override Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
-  {
-    return this._repository.CountPaymentInfoAsync(from, till, this.OfficeId, this.PartnerId);
-  }
 
-  protected override Task<int> CountFilteredListAsync(ListFilter filter)
-  {
-    return this._repository.CountPaymentInfoAsync(DateTime.MinValue, DateTime.MaxValue, this.OfficeId, this.PartnerId);
-  }
 
-  protected override Task<IEnumerable<InvoicePaymentInfo>> GetFilteredListByDateAsync(
-    DateTime from,
-    DateTime till)
-  {
-    return this._repository.GetPaymentInfoAsync(from, till, this.OfficeId, this.PartnerId);
-  }
+    private async void ReInitialize() => await this.Initialize();
 
-  protected override Task<IEnumerable<InvoicePaymentInfo>> GetFilteredListAsync(ListFilter filter)
-  {
-    return this._repository.GetPaymentInfoAsync(DateTime.MinValue, DateTime.MaxValue, this.OfficeId, this.PartnerId);
-  }
+    protected override async Task PreLoad()
+    {
+        await Task.WhenAll(base.PreLoad(), this.Partners.Initialize(), this.Offices.Initialize());
 
-  protected override Expression<Func<InvoicePaymentInfo, bool>> GetDateFilter(
+        // Фильтруем офисы по праву CanRead
+        if (this.Offices != null)
+        {
+            this.Offices.Filter = o => !o.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, o.Id);
+            this.Offices.RaisePropertyChanged("List");
+        }
+
+        if (!this._initialized)
+        {
+            string defaultOffice = this._configurator.GetConfig<AppSettings>().DefaultOfficeId;
+
+            // Проверяем, есть ли доступ к дефолтному офису
+            if (AccountSecurityHelper.CanRead(this._loginService, defaultOffice))
+            {
+                this.OfficeId = defaultOffice;
+            }
+            else
+            {
+                this.OfficeId = this.Offices?.List?.FirstOrDefault()?.Id;
+            }
+
+            this._initialized = true;
+        }
+    }
+
+    private IEnumerable<InvoicePaymentInfo> ApplySecurityFilter(IEnumerable<InvoicePaymentInfo> items)
+    {
+        if (items == null) return Enumerable.Empty<InvoicePaymentInfo>();
+        if (this._loginService?.Session == null || this._loginService.Session.IsAdmin || this._loginService.Session.Accounts == null)
+            return items;
+
+        return items.Where(x => string.IsNullOrEmpty(x.OfficeId) || AccountSecurityHelper.CanRead(this._loginService, x.OfficeId)).ToList();
+    }
+
+    protected override async Task<int> CountFilteredListByDateAsync(DateTime from, DateTime till)
+    {
+        // Не-админам всегда считаем через отфильтрованный список, исключая Merkez
+        if (this._loginService?.Session == null || this._loginService.Session.IsAdmin)
+            return await this._repository.CountPaymentInfoAsync(from, till, this.SafeOfficeId, this.PartnerId);
+
+        var items = await this.GetFilteredListByDateAsync(from, till);
+        return items?.Count() ?? 0;
+    }
+
+    protected override async Task<int> CountFilteredListAsync(ListFilter filter)
+    {
+        // Не-админам всегда считаем через отфильтрованный список, исключая Merkez
+        if (this._loginService?.Session == null || this._loginService.Session.IsAdmin)
+            return await this._repository.CountPaymentInfoAsync(DateTime.MinValue, DateTime.MaxValue, this.SafeOfficeId, this.PartnerId);
+
+        var items = await this.GetFilteredListAsync(filter);
+        return items?.Count() ?? 0;
+    }
+
+    protected override async Task<IEnumerable<InvoicePaymentInfo>> GetFilteredListByDateAsync(DateTime from, DateTime till)
+    {
+        var items = await this._repository.GetPaymentInfoAsync(from, till, this.SafeOfficeId, this.PartnerId);
+        return this.ApplySecurityFilter(items);
+    }
+
+    protected override async Task<IEnumerable<InvoicePaymentInfo>> GetFilteredListAsync(ListFilter filter)
+    {
+        var items = await this._repository.GetPaymentInfoAsync(DateTime.MinValue, DateTime.MaxValue, this.SafeOfficeId, this.PartnerId);
+        return this.ApplySecurityFilter(items);
+    }
+
+    protected override Expression<Func<InvoicePaymentInfo, bool>> GetDateFilter(
     DateTime from,
     DateTime till)
   {

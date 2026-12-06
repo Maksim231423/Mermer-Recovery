@@ -31,7 +31,6 @@ public static class StockNameComposersEndpoints
         {
             var list = await db.StockNameComposers
                 .AsNoTracking()
-                .Where(c => !c.IsDisabled)
                 .OrderBy(c => c.Order)
                 .Include(c => c.Values)
                 .AsSplitQuery()

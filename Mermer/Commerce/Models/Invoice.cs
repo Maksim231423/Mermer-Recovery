@@ -30,121 +30,275 @@ public class Invoice : StockTransaction<InvoiceLine>
   private WatchedObservableCollection<InvoicePayment> _payments;
   private WatchedObservableCollection<InvoicePayment> _changes;
 
-  public Invoice()
-  {
-    this.AutoRaisePropertyChanged(new Dictionary<string, string[]>()
+    public Invoice()
     {
-      {
-        nameof (PartnerId),
-        new string[1]{ nameof (CanDebitCredit) }
-      },
-      {
-        nameof (CanDebitCredit),
-        new string[1]{ nameof (DebitCreditLeftAmount) }
-      },
-      {
-        "ActionTotal",
-        new string[1]{ nameof (ActionGrandTotal) }
-      },
-      {
-        nameof (ActionDiscountsTotal),
-        new string[2]
+        this.AutoRaisePropertyChanged(new Dictionary<string, string[]>()
+    {
         {
-          nameof (DisplayDiscountsTotal),
-          nameof (ActionGrandTotal)
-        }
-      },
-      {
-        nameof (DisplayDiscountsTotal),
-        new string[1]{ nameof (DisplayDiscountsTotalString) }
-      },
-      {
-        nameof (ActionGrandTotal),
-        new string[2]
+            nameof(PartnerId),
+            new string[] { nameof(CanDebitCredit) }
+        },
         {
-          nameof (DisplayGrandTotal),
-          nameof (ActionLeftTotal)
-        }
-      },
-      {
-        nameof (DisplayGrandTotal),
-        new string[1]{ nameof (DisplayGrandTotalString) }
-      },
-      {
-        nameof (ActionPaymentsTotal),
-        new string[2]
+            nameof(CanDebitCredit),
+            new string[] { nameof(DebitCreditLeftAmount) }
+        },
         {
-          nameof (DisplayPaymentsTotal),
-          nameof (ActionLeftTotal)
-        }
-      },
-      {
-        nameof (DisplayPaymentsTotal),
-        new string[1]{ nameof (DisplayPaymentsTotalString) }
-      },
-      {
-        nameof (ActionChangesTotal),
-        new string[2]
+            "ActionTotal",
+            new string[]
+            {
+                nameof(ActionGrandTotal),
+                nameof(DocumentTotal),
+                nameof(DocumentGrandTotal),
+                nameof(DocumentLeftTotal)
+            }
+        },
         {
-          nameof (DisplayChangesTotal),
-          nameof (ActionLeftTotal)
-        }
-      },
-      {
-        nameof (DisplayChangesTotal),
-        new string[1]{ nameof (DisplayChangesTotalString) }
-      },
-      {
-        nameof (ActionLeftTotal),
-        new string[3]
+            nameof(ActionDiscountsTotal),
+            new string[]
+            {
+                nameof(DisplayDiscountsTotal),
+                nameof(ActionGrandTotal),
+                nameof(DocumentDiscountsTotal),
+                nameof(DocumentGrandTotal),
+                nameof(DocumentLeftTotal)
+            }
+        },
         {
-          nameof (DisplayLeftTotal),
-          nameof (ActionDebitCreditTotal),
-          nameof (IsPayed)
-        }
-      },
-      {
-        nameof (DisplayLeftTotal),
-        new string[1]{ nameof (DisplayLeftTotalString) }
-      },
-      {
-        nameof (ActionDebitCreditTotal),
-        new string[5]
+            nameof(DisplayDiscountsTotal),
+            new string[] { nameof(DisplayDiscountsTotalString) }
+        },
         {
-          nameof (IsCash),
-          nameof (IsDebitCredit),
-          nameof (ActionDebitTotal),
-          nameof (ActionCreditTotal),
-          nameof (DisplayDebitCreditTotal)
+            nameof(ActionGrandTotal),
+            new string[]
+            {
+                nameof(DisplayGrandTotal),
+                nameof(ActionLeftTotal),
+                nameof(DocumentGrandTotal),
+                nameof(DocumentLeftTotal)
+            }
+        },
+        {
+            nameof(DisplayGrandTotal),
+            new string[] { nameof(DisplayGrandTotalString) }
+        },
+        {
+            nameof(ActionPaymentsTotal),
+            new string[]
+            {
+                nameof(DisplayPaymentsTotal),
+                nameof(ActionLeftTotal),
+                nameof(DocumentPaymentsTotal),
+                nameof(DocumentLeftTotal)
+            }
+        },
+        {
+            nameof(DisplayPaymentsTotal),
+            new string[] { nameof(DisplayPaymentsTotalString) }
+        },
+        {
+            nameof(ActionChangesTotal),
+            new string[]
+            {
+                nameof(DisplayChangesTotal),
+                nameof(ActionLeftTotal),
+                nameof(DocumentChangesTotal),
+                nameof(DocumentLeftTotal)
+            }
+        },
+        {
+            nameof(DisplayChangesTotal),
+            new string[] { nameof(DisplayChangesTotalString) }
+        },
+        {
+            nameof(ActionLeftTotal),
+            new string[]
+            {
+                nameof(DisplayLeftTotal),
+                nameof(ActionDebitCreditTotal),
+                nameof(IsPayed),
+                nameof(DocumentLeftTotal)
+            }
+        },
+        {
+            nameof(DisplayLeftTotal),
+            new string[] { nameof(DisplayLeftTotalString) }
+        },
+        {
+            nameof(ActionDebitCreditTotal),
+            new string[]
+            {
+                nameof(IsCash),
+                nameof(IsDebitCredit),
+                nameof(ActionDebitTotal),
+                nameof(ActionCreditTotal),
+                nameof(DisplayDebitCreditTotal)
+            }
+        },
+        {
+            nameof(ActionDebitTotal),
+            new string[] { nameof(DisplayDebitTotal) }
+        },
+        {
+            nameof(DisplayDebitTotal),
+            new string[] { nameof(DisplayDebitTotalString) }
+        },
+        {
+            nameof(ActionCreditTotal),
+            new string[] { nameof(DisplayCreditTotal) }
+        },
+        {
+            nameof(DisplayCreditTotal),
+            new string[] { nameof(DisplayCreditTotalString) }
         }
-      },
-      {
-        nameof (ActionDebitTotal),
-        new string[1]{ nameof (DisplayDebitTotal) }
-      },
-      {
-        nameof (DisplayDebitTotal),
-        new string[1]{ nameof (DisplayDebitTotalString) }
-      },
-      {
-        nameof (ActionCreditTotal),
-        new string[1]{ nameof (DisplayCreditTotal) }
-      },
-      {
-        nameof (DisplayCreditTotal),
-        new string[1]{ nameof (DisplayCreditTotalString) }
-      }
     });
-    this.PropertyChanged += new PropertyChangedEventHandler(this.InvoicePropertyChanged);
-  }
 
-  public virtual DateTime DueDate
+        this.PropertyChanged += new PropertyChangedEventHandler(this.InvoicePropertyChanged);
+    }
+
+    public virtual DateTime DueDate
   {
     get => this._dueDate;
     set => this.SetProperty<DateTime>(ref this._dueDate, value, nameof (DueDate));
   }
 
-  public virtual InvoiceType InvoiceType
+    /// <summary>
+    /// Реальная валюта накладной (валюта первой строки с товаром). 
+    /// Если строк еще нет — берется DisplayCurrencyId.
+    /// </summary>
+    public string DocumentCurrencyId
+    {
+        get
+        {
+            var lineCurrency = this.Lines?.FirstOrDefault(x => !string.IsNullOrEmpty(x.CurrencyId))?.CurrencyId;
+            if (!string.IsNullOrEmpty(lineCurrency))
+                return lineCurrency;
+            return this.DisplayCurrencyId;
+        }
+    }
+
+    /// <summary>
+    /// Итог чека (SubTotal - Скидка) строго в валюте документа (TMT / YUAN).
+    /// </summary>
+    public virtual Decimal DocumentGrandTotal
+    {
+        get
+        {
+            decimal grand = this.DocumentTotal - this.DocumentDiscountsTotal;
+            return grand > 0M ? Math.Round(grand, 2, MidpointRounding.AwayFromZero) : 0M;
+        }
+    }
+
+    /// <summary>
+    /// Перевод базовой системной суммы (Action...) строго в валюту документа, 
+    /// независимо от выбранного вверху калькулятора просмотра (DisplayCurrencyId).
+    /// </summary>
+    public Decimal GetDocumentAmount(Decimal baseAmount)
+    {
+        string docCurId = this.DocumentCurrencyId;
+        if (string.IsNullOrEmpty(docCurId))
+            return baseAmount;
+
+        CurrencyConvertion conv = null;
+        try
+        {
+            conv = this.CurrencyConverter(docCurId);
+        }
+        catch { }
+
+        // Если конвертация не найдена или равна 0 — считаем курс 1:1, а не возвращаем 0.00
+        decimal multiplier = (conv != null && conv.Multiplier != 0M) ? conv.Multiplier : 1M;
+        decimal divider = (conv != null && conv.Divider != 0M) ? conv.Divider : 1M;
+
+        decimal calculated = baseAmount / multiplier * divider;
+        return Math.Round(calculated, 2, MidpointRounding.AwayFromZero);
+    }
+
+    public virtual Decimal DocumentTotal => this.GetDocumentAmount(this.ActionTotal);
+
+    public virtual Decimal DocumentLeftTotal
+    {
+        get
+        {
+            if (this.IsPayed || this.DebitCreditLeftAmount)
+                return 0M;
+
+            decimal grand = this.DocumentTotal - this.DocumentDiscountsTotal;
+            decimal paid = this.DocumentPaymentsTotal - this.DocumentChangesTotal;
+            decimal left = grand - paid;
+
+            return left > 0M ? Math.Round(left, 2, MidpointRounding.AwayFromZero) : 0M;
+        }
+    }
+
+    public virtual Decimal DocumentPaymentsTotal
+    {
+        get
+        {
+            if (this.Payments == null || this.Payments.Count == 0)
+                return 0M;
+
+            decimal total = 0M;
+            string docCurId = this.DocumentCurrencyId;
+            foreach (var p in this.Payments)
+            {
+                if (p.Amount == 0M)
+                    continue;
+
+                if (string.Equals(p.CurrencyId, docCurId, StringComparison.OrdinalIgnoreCase))
+                    total += p.Amount;
+                else
+                    total += this.GetDocumentAmount(p.ActionAmount);
+            }
+            return total;
+        }
+    }
+
+    public virtual Decimal DocumentChangesTotal
+    {
+        get
+        {
+            if (this.Changes == null || this.Changes.Count == 0)
+                return 0M;
+
+            decimal total = 0M;
+            string docCurId = this.DocumentCurrencyId;
+            foreach (var c in this.Changes)
+            {
+                if (c.Amount == 0M)
+                    continue;
+
+                if (string.Equals(c.CurrencyId, docCurId, StringComparison.OrdinalIgnoreCase))
+                    total += c.Amount;
+                else
+                    total += this.GetDocumentAmount(c.ActionAmount);
+            }
+            return total;
+        }
+    }
+
+    public virtual Decimal DocumentDiscountsTotal
+    {
+        get
+        {
+            if (this.Discounts == null || this.Discounts.Count == 0)
+                return 0M;
+
+            decimal total = 0M;
+            foreach (var discount in this.Discounts)
+            {
+                if (discount.Amount == 0M)
+                    continue;
+
+                if (discount.Type == InvoiceDiscountType.Percentage)
+                    total += this.DocumentTotal * discount.Amount / 100M;
+                else if (discount.Type == InvoiceDiscountType.Flat)
+                    total += discount.Amount;
+            }
+            return total;
+        }
+    }
+
+    public virtual InvoiceType InvoiceType
   {
     get => this._invoiceType;
     set => this.SetProperty<InvoiceType>(ref this._invoiceType, value, nameof (InvoiceType));
@@ -186,7 +340,7 @@ public class Invoice : StockTransaction<InvoiceLine>
             if (this.Discounts == null || this.Discounts.Count == 0)
                 return 0M;
 
-            var conv = this.CurrencyConverter(this.DisplayCurrencyId);
+            var conv = this.CurrencyConverter(this.DocumentCurrencyId);
             decimal multiplier = (conv != null && conv.Multiplier != 0m) ? conv.Multiplier : 1m;
             decimal divider = (conv != null && conv.Divider != 0m) ? conv.Divider : 1m;
 
@@ -202,11 +356,11 @@ public class Invoice : StockTransaction<InvoiceLine>
                 }
                 else if (discount.Type == InvoiceDiscountType.Flat)
                 {
-                    // Введенную в валюте документа (TMT) сумму переводим в базовую валюту (USD)
-                    total += discount.Amount * multiplier / divider;
+                    // Округляем до 2 знаков, синхронизируя с ActionAmount платежей
+                    total += Math.Round(discount.Amount * multiplier / divider, 2, MidpointRounding.AwayFromZero);
                 }
             }
-            return total;
+            return Math.Round(total, 2, MidpointRounding.AwayFromZero);
         }
     }
 
@@ -376,9 +530,18 @@ public class Invoice : StockTransaction<InvoiceLine>
 
   public string DisplayCreditTotalString => this.GetDisplayAmountString(this.DisplayCreditTotal);
 
-  public Decimal DisplayLeftTotal => this.GetDisplayAmount(this.ActionLeftTotal);
+    // Если чек помечен как IsPayed, остаток к доплате ВСЕГДА равен строго 0.00
+    public Decimal DisplayLeftTotal
+    {
+        get
+        {
+            if (this.IsPayed)
+                return 0M;
+            return this.GetDisplayAmount(this.ActionLeftTotal);
+        }
+    }
 
-  public string DisplayLeftTotalString => this.GetDisplayAmountString(this.DisplayLeftTotal);
+    public string DisplayLeftTotalString => this.GetDisplayAmountString(this.DisplayLeftTotal);
 
   public virtual string StockPriceGroup
   {
@@ -546,21 +709,29 @@ public class Invoice : StockTransaction<InvoiceLine>
     }
   }
 
-  public override void UpdateDisplayCurrencyId(bool raiseChangeEvent = false)
-  {
-    base.UpdateDisplayCurrencyId(raiseChangeEvent);
-        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.ActionDiscountsTotal)); // <-- ДОБАВИТЬ ЭТУ СТРОКУ
-    this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayDiscountsTotal));
-    this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayGrandTotal));
-    this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayPaymentsTotal));
-    this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayChangesTotal));
-    this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayLeftTotal));
-    this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayDebitCreditTotal));
-    this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayDebitTotal));
-    this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>) (() => this.DisplayCreditTotal));
-  }
+    public override void UpdateDisplayCurrencyId(bool raiseChangeEvent = false)
+    {
+        base.UpdateDisplayCurrencyId(raiseChangeEvent);
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>)(() => this.ActionDiscountsTotal));
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>)(() => this.DisplayDiscountsTotal));
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>)(() => this.DisplayGrandTotal));
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>)(() => this.DisplayPaymentsTotal));
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>)(() => this.DisplayChangesTotal));
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>)(() => this.DisplayLeftTotal));
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>)(() => this.DisplayDebitCreditTotal));
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>)(() => this.DisplayDebitTotal));
+        this.RaisePropertyChanged<Decimal>((Expression<Func<Decimal>>)(() => this.DisplayCreditTotal));
 
-  private void InvoicePropertyChanged(object sender, PropertyChangedEventArgs e)
+        // Уведомления для блока оплаты:
+        this.RaisePropertyChanged("DocumentTotal");
+        this.RaisePropertyChanged("DocumentLeftTotal");
+        this.RaisePropertyChanged("DocumentPaymentsTotal");
+        this.RaisePropertyChanged("DocumentChangesTotal");
+        this.RaisePropertyChanged("DocumentDiscountsTotal");
+        this.RaisePropertyChanged("DocumentGrandTotal");
+    }
+
+    private void InvoicePropertyChanged(object sender, PropertyChangedEventArgs e)
   {
     if (!(e.PropertyName == "ActionTotal") || this.Discounts == null)
       return;

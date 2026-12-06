@@ -528,6 +528,7 @@ CREATE TABLE stock_slips (
     id                  UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     code                VARCHAR(50),
     slip_type           VARCHAR(50) NOT NULL,
+    display_currency_id UUID REFERENCES currencies(id),
     is_completed        BOOLEAN NOT NULL DEFAULT FALSE,
     is_stock_income     BOOLEAN NOT NULL DEFAULT FALSE,
     is_synced           BOOLEAN NOT NULL DEFAULT FALSE,
@@ -546,6 +547,7 @@ CREATE TABLE stock_slips (
 CREATE INDEX idx_stock_slips_date ON stock_slips(date DESC);
 CREATE INDEX idx_stock_slips_warehouse_id ON stock_slips(warehouse_id);
 CREATE INDEX idx_stock_slips_slip_type ON stock_slips(slip_type);
+CREATE INDEX idx_stock_slips_currency_id ON stock_slips(display_currency_id);
 CREATE INDEX idx_stock_slips_wh_date ON stock_slips(warehouse_id, date DESC);
 CREATE INDEX idx_stock_slips_perf ON stock_slips(date);
 CREATE INDEX idx_stock_slips_sync ON stock_slips(is_synced) WHERE NOT is_synced;
@@ -556,6 +558,7 @@ CREATE TABLE stock_slip_lines (
     stock_slip_id       UUID NOT NULL REFERENCES stock_slips(id) ON DELETE CASCADE,
     stock_id            UUID REFERENCES stocks(id),
     unit_id             UUID REFERENCES stock_units(id),
+    currency_id         UUID REFERENCES currencies(id),
     quantity            NUMERIC(18,4) NOT NULL DEFAULT 0,
     action_quantity     NUMERIC(18,4) NOT NULL DEFAULT 0,
     price               NUMERIC(18,4) NOT NULL DEFAULT 0,
@@ -566,6 +569,7 @@ CREATE TABLE stock_slip_lines (
 
 CREATE INDEX idx_stock_slip_lines_slip_id ON stock_slip_lines(stock_slip_id);
 CREATE INDEX idx_stock_slip_lines_stock_id ON stock_slip_lines(stock_id);
+CREATE INDEX idx_stock_slip_lines_currency_id ON stock_slip_lines(currency_id);
 CREATE INDEX idx_stock_slip_lines_client ON stock_slip_lines(client_id);
 
 CREATE TABLE stock_transfers (

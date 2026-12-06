@@ -275,7 +275,7 @@ public static class StocksEndpoints
             int countSlips = await slipsQuery.CountAsync(ct);
 
             var invQuery = db.InvoiceLines.AsNoTracking()
-                .Where(l => l.Invoice != null && !l.Invoice.IsDisabled && l.Invoice.Date >= startDate && l.Invoice.Date <= endDate);
+                .Where(l => l.Invoice != null && l.Invoice.Date >= startDate && l.Invoice.Date <= endDate);
             if (completed.HasValue) invQuery = invQuery.Where(l => l.Invoice!.IsCompleted == completed.Value);
             if (filterStockGuid.HasValue) invQuery = invQuery.Where(l => l.StockId == filterStockGuid);
             if (whIds.Any()) invQuery = invQuery.Where(l => l.Invoice!.WarehouseId.HasValue && whIds.Contains(l.Invoice.WarehouseId.Value));
@@ -329,212 +329,274 @@ public static class StocksEndpoints
             Guid defaultCurrencyId = defCur?.Id ?? Guid.Empty;
 
             const string sql = """
-                WITH def_cur AS (
-                    SELECT @defCurId::uuid AS id
-                ),
-                raw_actions AS (
-                    -- 1. Складские ордера
-                    SELECT 
-                        s.id AS "TransactionId",
-                        s.code AS "TransactionCode",
-                        s.date AS "TransactionDate",
-                        COALESCE(s.slip_type, 'StockSlip') AS "TransactionType",
-                        COALESCE(s.user_id::text, '00000000-0000-0000-0000-000000000000') AS "TransactionUserId",
-                        'admin' AS "TransactionUserName",
-                        'admin' AS "Author",
-                        'admin' AS "UserName",
-                        s.is_completed AS "TransactionIsCompleted",
-                        false AS "TransactionIsDisabled",
-                        false AS "TransactionIsCash",
-                        COALESCE(s.tags, ARRAY[]::text[]) AS "TransactionTags",
-                        COALESCE(s.group_name, '') AS "TransactionGroup",
-                        l.id::text AS "ActionId",
-                        s.warehouse_id::text AS "ActionWarehouseId",
-                        '' AS "ActionRelatedObjectName",
-                        l.stock_id::text AS "ActionStockId",
-                        l.stock_id::text AS "StockId",
-                        COALESCE(stk.code, '') AS "StockCode",
-                        COALESCE(stk.name, '') AS "StockName",
-                        COALESCE(stk.type, '') AS "StockType",
-                        COALESCE(stk.group_name, '') AS "StockGroup",
-                        COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
-                        l.price::numeric(18,4) AS "RecommendedPrice",
-                        l.price::numeric(18,4) AS "ActionPrice",
-                        CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE 0 END AS "ActionIncome",
-                        CASE WHEN s.slip_type NOT IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE 0 END AS "ActionExpense",
-                        CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE -l.quantity END AS "ActionEffect",
-                        (l.quantity * l.price)::numeric(18,4) AS "GrandTotal",
-                        (l.quantity * l.price)::numeric(18,4) AS "RecommendedTotal",
-                        (l.quantity * l.price)::numeric(18,4) AS "GrandTotalInCustomCurrency"
-                    FROM stock_slip_lines l
-                    JOIN stock_slips s ON s.id = l.stock_slip_id
-                    LEFT JOIN stocks stk ON stk.id = l.stock_id
-                    WHERE s.date >= @start AND s.date <= @end
-                      AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
-                      AND (@comp IS NULL OR s.is_completed = @comp)
-                      AND (cardinality(@whs) = 0 OR s.warehouse_id = ANY(@whs))
+WITH def_cur AS (
+    SELECT @defCurId::uuid AS id
+),
+raw_actions AS (
+    -- 1. Складские ордера
+    SELECT 
+        s.id AS "TransactionId",
+        s.code AS "TransactionCode",
+        s.date AS "TransactionDate",
+        COALESCE(s.slip_type, 'StockSlip') AS "TransactionType",
+        COALESCE(s.user_id::text, '00000000-0000-0000-0000-000000000000') AS "TransactionUserId",
+        'admin' AS "TransactionUserName",
+        'admin' AS "Author",
+        'admin' AS "UserName",
+        s.is_completed AS "TransactionIsCompleted",
+        false AS "TransactionIsDisabled",
+        false AS "TransactionIsCash",
+        COALESCE(s.tags, ARRAY[]::text[]) AS "TransactionTags",
+        COALESCE(s.group_name, '') AS "TransactionGroup",
+        l.id::text AS "ActionId",
+        s.warehouse_id::text AS "ActionWarehouseId",
+        '' AS "ActionRelatedObjectName",
+        l.stock_id::text AS "ActionStockId",
+        l.stock_id::text AS "StockId",
+        COALESCE(stk.code, '') AS "StockCode",
+        COALESCE(stk.name, '') AS "StockName",
+        COALESCE(stk.type, '') AS "StockType",
+        COALESCE(stk.group_name, '') AS "StockGroup",
+        COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
+        l.price::numeric(18,4) AS "RecommendedPrice",
+        l.price::numeric(18,4) AS "ActionPrice",
+        CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE 0 END AS "ActionIncome",
+        CASE WHEN s.slip_type NOT IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE 0 END AS "ActionExpense",
+        CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE -l.quantity END AS "ActionEffect",
+        (l.quantity * l.price)::numeric(18,4) AS "GrandTotal",
+        (l.quantity * l.price)::numeric(18,4) AS "RecommendedTotal",
+        (l.quantity * l.price)::numeric(18,4) AS "GrandTotalInCustomCurrency",
+        0::numeric(18,4) AS "ActionDiscount",
+        0::numeric(18,4) AS "ActionOverhead"
+    FROM stock_slip_lines l
+    JOIN stock_slips s ON s.id = l.stock_slip_id
+    LEFT JOIN stocks stk ON stk.id = l.stock_id
+    WHERE s.date >= @start AND s.date <= @end
+      AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
+      AND (@comp IS NULL OR s.is_completed = @comp)
+      AND (cardinality(@whs) = 0 OR s.warehouse_id = ANY(@whs))
 
-                    UNION ALL
+    UNION ALL
 
-                    -- 2. Перемещения: Источник
-                    SELECT 
-                        t.id AS "TransactionId",
-                        t.code AS "TransactionCode",
-                        t.date AS "TransactionDate",
-                        'StockTransferSource' AS "TransactionType",
-                        '00000000-0000-0000-0000-000000000000' AS "TransactionUserId",
-                        COALESCE(t.user_name, 'admin') AS "TransactionUserName",
-                        COALESCE(t.user_name, 'admin') AS "Author",
-                        COALESCE(t.user_name, 'admin') AS "UserName",
-                        t.is_completed AS "TransactionIsCompleted",
-                        false AS "TransactionIsDisabled",
-                        false AS "TransactionIsCash",
-                        COALESCE(t.tags, ARRAY[]::text[]) AS "TransactionTags",
-                        COALESCE(t.group_name, '') AS "TransactionGroup",
-                        l.id::text AS "ActionId",
-                        t.warehouse_id::text AS "ActionWarehouseId",
-                        COALESCE(t.destination_warehouse_id::text, '') AS "ActionRelatedObjectName",
-                        l.stock_id::text AS "ActionStockId",
-                        l.stock_id::text AS "StockId",
-                        COALESCE(stk.code, '') AS "StockCode",
-                        COALESCE(stk.name, '') AS "StockName",
-                        COALESCE(stk.type, '') AS "StockType",
-                        COALESCE(stk.group_name, '') AS "StockGroup",
-                        COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
-                        l.price::numeric(18,4) AS "RecommendedPrice",
-                        l.price::numeric(18,4) AS "ActionPrice",
-                        0 AS "ActionIncome",
-                        l.quantity AS "ActionExpense",
-                        -l.quantity AS "ActionEffect",
-                        (l.quantity * l.price)::numeric(18,4) AS "GrandTotal",
-                        (l.quantity * l.price)::numeric(18,4) AS "RecommendedTotal",
-                        (l.quantity * l.price)::numeric(18,4) AS "GrandTotalInCustomCurrency"
-                    FROM stock_transfer_lines l
-                    JOIN stock_transfers t ON t.id = l.stock_transfer_id
-                    LEFT JOIN stocks stk ON stk.id = l.stock_id
-                    WHERE t.is_disabled = false
-                      AND t.date >= @start AND t.date <= @end
-                      AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
-                      AND (@comp IS NULL OR t.is_completed = @comp)
-                      AND (cardinality(@whs) = 0 OR t.warehouse_id = ANY(@whs))
+    -- 2. Перемещения: Источник
+    SELECT 
+        t.id AS "TransactionId",
+        t.code AS "TransactionCode",
+        t.date AS "TransactionDate",
+        'StockTransferSource' AS "TransactionType",
+        '00000000-0000-0000-0000-000000000000' AS "TransactionUserId",
+        COALESCE(t.user_name, 'admin') AS "TransactionUserName",
+        COALESCE(t.user_name, 'admin') AS "Author",
+        COALESCE(t.user_name, 'admin') AS "UserName",
+        t.is_completed AS "TransactionIsCompleted",
+        t.is_disabled AS "TransactionIsDisabled",
+        false AS "TransactionIsCash",
+        COALESCE(t.tags, ARRAY[]::text[]) AS "TransactionTags",
+        COALESCE(t.group_name, '') AS "TransactionGroup",
+        l.id::text AS "ActionId",
+        t.warehouse_id::text AS "ActionWarehouseId",
+        COALESCE(t.destination_warehouse_id::text, '') AS "ActionRelatedObjectName",
+        l.stock_id::text AS "ActionStockId",
+        l.stock_id::text AS "StockId",
+        COALESCE(stk.code, '') AS "StockCode",
+        COALESCE(stk.name, '') AS "StockName",
+        COALESCE(stk.type, '') AS "StockType",
+        COALESCE(stk.group_name, '') AS "StockGroup",
+        COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
+        l.price::numeric(18,4) AS "RecommendedPrice",
+        l.price::numeric(18,4) AS "ActionPrice",
+        0 AS "ActionIncome",
+        l.quantity AS "ActionExpense",
+        -l.quantity AS "ActionEffect",
+        (l.quantity * l.price)::numeric(18,4) AS "GrandTotal",
+        (l.quantity * l.price)::numeric(18,4) AS "RecommendedTotal",
+        (l.quantity * l.price)::numeric(18,4) AS "GrandTotalInCustomCurrency",
+        0::numeric(18,4) AS "ActionDiscount",
+        0::numeric(18,4) AS "ActionOverhead"
+    FROM stock_transfer_lines l
+    JOIN stock_transfers t ON t.id = l.stock_transfer_id
+    LEFT JOIN stocks stk ON stk.id = l.stock_id
+    WHERE t.date >= @start AND t.date <= @end
+      AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
+      AND (@comp IS NULL OR t.is_completed = @comp)
+      AND (cardinality(@whs) = 0 OR t.warehouse_id = ANY(@whs))
 
-                    UNION ALL
+    UNION ALL
 
-                    -- 3. Перемещения: Получатель
-                    SELECT 
-                        t.id AS "TransactionId",
-                        t.code AS "TransactionCode",
-                        t.date AS "TransactionDate",
-                        'StockTransferDestination' AS "TransactionType",
-                        '00000000-0000-0000-0000-000000000000' AS "TransactionUserId",
-                        COALESCE(t.user_name, 'admin') AS "TransactionUserName",
-                        COALESCE(t.user_name, 'admin') AS "Author",
-                        COALESCE(t.user_name, 'admin') AS "UserName",
-                        t.is_completed AS "TransactionIsCompleted",
-                        false AS "TransactionIsDisabled",
-                        false AS "TransactionIsCash",
-                        COALESCE(t.tags, ARRAY[]::text[]) AS "TransactionTags",
-                        COALESCE(t.group_name, '') AS "TransactionGroup",
-                        l.id::text AS "ActionId",
-                        t.destination_warehouse_id::text AS "ActionWarehouseId",
-                        COALESCE(t.warehouse_id::text, '') AS "ActionRelatedObjectName",
-                        l.stock_id::text AS "ActionStockId",
-                        l.stock_id::text AS "StockId",
-                        COALESCE(stk.code, '') AS "StockCode",
-                        COALESCE(stk.name, '') AS "StockName",
-                        COALESCE(stk.type, '') AS "StockType",
-                        COALESCE(stk.group_name, '') AS "StockGroup",
-                        COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
-                        l.price::numeric(18,4) AS "RecommendedPrice",
-                        l.price::numeric(18,4) AS "ActionPrice",
-                        COALESCE(NULLIF(l.received_quantity, 0), l.quantity) AS "ActionIncome",
-                        0 AS "ActionExpense",
-                        COALESCE(NULLIF(l.received_quantity, 0), l.quantity) AS "ActionEffect",
-                        (COALESCE(NULLIF(l.received_quantity, 0), l.quantity) * l.price)::numeric(18,4) AS "GrandTotal",
-                        (COALESCE(NULLIF(l.received_quantity, 0), l.quantity) * l.price)::numeric(18,4) AS "RecommendedTotal",
-                        (COALESCE(NULLIF(l.received_quantity, 0), l.quantity) * l.price)::numeric(18,4) AS "GrandTotalInCustomCurrency"
-                    FROM stock_transfer_lines l
-                    JOIN stock_transfers t ON t.id = l.stock_transfer_id
-                    LEFT JOIN stocks stk ON stk.id = l.stock_id
-                    WHERE t.is_disabled = false
-                      AND t.date >= @start AND t.date <= @end
-                      AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
-                      AND (@comp IS NULL OR t.is_completed = @comp)
-                      AND (cardinality(@whs) = 0 OR t.destination_warehouse_id = ANY(@whs))
+    -- 3. Перемещения: Получатель
+    SELECT 
+        t.id AS "TransactionId",
+        t.code AS "TransactionCode",
+        t.date AS "TransactionDate",
+        'StockTransferDestination' AS "TransactionType",
+        '00000000-0000-0000-0000-000000000000' AS "TransactionUserId",
+        COALESCE(t.user_name, 'admin') AS "TransactionUserName",
+        COALESCE(t.user_name, 'admin') AS "Author",
+        COALESCE(t.user_name, 'admin') AS "UserName",
+        t.is_completed AS "TransactionIsCompleted",
+        t.is_disabled AS "TransactionIsDisabled",
+        false AS "TransactionIsCash",
+        COALESCE(t.tags, ARRAY[]::text[]) AS "TransactionTags",
+        COALESCE(t.group_name, '') AS "TransactionGroup",
+        l.id::text AS "ActionId",
+        t.destination_warehouse_id::text AS "ActionWarehouseId",
+        COALESCE(t.warehouse_id::text, '') AS "ActionRelatedObjectName",
+        l.stock_id::text AS "ActionStockId",
+        l.stock_id::text AS "StockId",
+        COALESCE(stk.code, '') AS "StockCode",
+        COALESCE(stk.name, '') AS "StockName",
+        COALESCE(stk.type, '') AS "StockType",
+        COALESCE(stk.group_name, '') AS "StockGroup",
+        COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
+        l.price::numeric(18,4) AS "RecommendedPrice",
+        l.price::numeric(18,4) AS "ActionPrice",
+        COALESCE(NULLIF(l.received_quantity, 0), l.quantity) AS "ActionIncome",
+        0 AS "ActionExpense",
+        COALESCE(NULLIF(l.received_quantity, 0), l.quantity) AS "ActionEffect",
+        (COALESCE(NULLIF(l.received_quantity, 0), l.quantity) * l.price)::numeric(18,4) AS "GrandTotal",
+        (COALESCE(NULLIF(l.received_quantity, 0), l.quantity) * l.price)::numeric(18,4) AS "RecommendedTotal",
+        (COALESCE(NULLIF(l.received_quantity, 0), l.quantity) * l.price)::numeric(18,4) AS "GrandTotalInCustomCurrency",
+        0::numeric(18,4) AS "ActionDiscount",
+        0::numeric(18,4) AS "ActionOverhead"
+    FROM stock_transfer_lines l
+    JOIN stock_transfers t ON t.id = l.stock_transfer_id
+    LEFT JOIN stocks stk ON stk.id = l.stock_id
+    WHERE t.date >= @start AND t.date <= @end
+      AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
+      AND (@comp IS NULL OR t.is_completed = @comp)
+      AND (cardinality(@whs) = 0 OR t.destination_warehouse_id = ANY(@whs))
 
-                    UNION ALL
+    UNION ALL
 
-                    -- 4. Накладные
-                    SELECT 
-                        i.id AS "TransactionId",
-                        i.code AS "TransactionCode",
-                        i.date AS "TransactionDate",
-                        COALESCE(i.invoice_type, 'Invoice') AS "TransactionType",
-                        '00000000-0000-0000-0000-000000000000' AS "TransactionUserId",
-                        COALESCE(i.user_name, 'admin') AS "TransactionUserName",
-                        COALESCE(i.user_name, 'admin') AS "Author",
-                        COALESCE(i.user_name, 'admin') AS "UserName",
-                        i.is_completed AS "TransactionIsCompleted",
-                        false AS "TransactionIsDisabled",
-                        (i.depository_id IS NOT NULL) AS "TransactionIsCash",
-                        COALESCE(i.tags, ARRAY[]::text[]) AS "TransactionTags",
-                        COALESCE(i.group_name, '') AS "TransactionGroup",
-                        l.id::text AS "ActionId",
-                        i.warehouse_id::text AS "ActionWarehouseId",
-                        COALESCE(p.name, '') AS "ActionRelatedObjectName",
-                        l.stock_id::text AS "ActionStockId",
-                        l.stock_id::text AS "StockId",
-                        COALESCE(stk.code, '') AS "StockCode",
-                        COALESCE(stk.name, '') AS "StockName",
-                        COALESCE(stk.type, '') AS "StockType",
-                        COALESCE(stk.group_name, '') AS "StockGroup",
-                        COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
-                        COALESCE(lp.price, l.price)::numeric(18,4) AS "RecommendedPrice",
-                        (l.price * CASE 
-                            WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                            ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                        END)::numeric(18,4) AS "ActionPrice",
-                        CASE WHEN i.invoice_type IN ('Purchase', 'SalesReturn') THEN l.quantity ELSE 0 END AS "ActionIncome",
-                        CASE WHEN i.invoice_type NOT IN ('Purchase', 'SalesReturn') THEN l.quantity ELSE 0 END AS "ActionExpense",
-                        CASE WHEN i.invoice_type IN ('Purchase', 'SalesReturn') THEN l.quantity ELSE -l.quantity END AS "ActionEffect",
-                        (l.quantity * (l.price * CASE 
-                            WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                            ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                        END))::numeric(18,4) AS "GrandTotal",
-                        (l.quantity * COALESCE(lp.price, l.price))::numeric(18,4) AS "RecommendedTotal",
-                        (l.quantity * (l.price * CASE 
-                            WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                            ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                        END))::numeric(18,4) AS "GrandTotalInCustomCurrency"
-                    FROM invoice_lines l
-                    JOIN invoices i ON i.id = l.invoice_id
-                    LEFT JOIN partners p ON p.id = i.partner_id
-                    LEFT JOIN stocks stk ON stk.id = l.stock_id
-                    LEFT JOIN LATERAL (
-                        SELECT r.multiplier, r.divider 
-                        FROM currency_rates r 
-                        WHERE r.currency_id = i.display_currency_id 
-                          AND r.valid_from <= i.date 
-                        ORDER BY r.valid_from DESC LIMIT 1
-                    ) cr ON true
-                    LEFT JOIN LATERAL (
-                        SELECT sp.price 
-                        FROM stock_prices sp 
-                        WHERE sp.stock_id = l.stock_id 
-                        ORDER BY (sp.valid_from <= i.date) DESC, sp.valid_from DESC 
-                        LIMIT 1
-                    ) lp ON true
-                    WHERE i.is_disabled = false
-                      AND i.date >= @start AND i.date <= @end
-                      AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
-                      AND (@comp IS NULL OR i.is_completed = @comp)
-                      AND (cardinality(@whs) = 0 OR i.warehouse_id = ANY(@whs))
-                )
-                SELECT * 
-                FROM raw_actions
-                ORDER BY "TransactionDate" ASC
-                LIMIT @take OFFSET @skip;
-                """;
+    -- 4. Накладные
+    SELECT 
+        i.id AS "TransactionId",
+        i.code AS "TransactionCode",
+        i.date AS "TransactionDate",
+        COALESCE(i.invoice_type, 'Invoice') AS "TransactionType",
+        '00000000-0000-0000-0000-000000000000' AS "TransactionUserId",
+        COALESCE(i.user_name, 'admin') AS "TransactionUserName",
+        COALESCE(i.user_name, 'admin') AS "Author",
+        COALESCE(i.user_name, 'admin') AS "UserName",
+        i.is_completed AS "TransactionIsCompleted",
+        i.is_disabled AS "TransactionIsDisabled",
+        (i.depository_id IS NOT NULL) AS "TransactionIsCash",
+        COALESCE(i.tags, ARRAY[]::text[]) AS "TransactionTags",
+        COALESCE(i.group_name, '') AS "TransactionGroup",
+        l.id::text AS "ActionId",
+        i.warehouse_id::text AS "ActionWarehouseId",
+        COALESCE(p.name, '') AS "ActionRelatedObjectName",
+        l.stock_id::text AS "ActionStockId",
+        l.stock_id::text AS "StockId",
+        COALESCE(stk.code, '') AS "StockCode",
+        COALESCE(stk.name, '') AS "StockName",
+        COALESCE(stk.type, '') AS "StockType",
+        COALESCE(stk.group_name, '') AS "StockGroup",
+        COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
+        ROUND(COALESCE(lp.price_usd, calc.unit_price_usd), 2)::numeric(18,4) AS "RecommendedPrice",
+        ROUND(GREATEST(0, calc.unit_price_usd - COALESCE(disc.discount_usd / NULLIF(l.quantity, 0), 0)), 2)::numeric(18,4) AS "ActionPrice",
+        CASE WHEN i.invoice_type IN ('Purchase', 'SalesReturn') THEN l.quantity ELSE 0 END AS "ActionIncome",
+        CASE WHEN i.invoice_type NOT IN ('Purchase', 'SalesReturn') THEN l.quantity ELSE 0 END AS "ActionExpense",
+        CASE WHEN i.invoice_type IN ('Purchase', 'SalesReturn') THEN l.quantity ELSE -l.quantity END AS "ActionEffect",
+        ROUND(GREATEST(0, (l.quantity * calc.unit_price_usd) - COALESCE(disc.discount_usd, 0)), 2)::numeric(18,4) AS "GrandTotal",
+        ROUND(l.quantity * COALESCE(lp.price_usd, calc.unit_price_usd), 2)::numeric(18,4) AS "RecommendedTotal",
+        ROUND(GREATEST(0, (l.quantity * calc.unit_price_usd) - COALESCE(disc.discount_usd, 0)), 2)::numeric(18,4) AS "GrandTotalInCustomCurrency",
+        ROUND(COALESCE(disc.discount_usd, 0), 2)::numeric(18,4) AS "ActionDiscount",
+        ROUND(COALESCE(ovh.overhead_amount, 0), 2)::numeric(18,4) AS "ActionOverhead"
+    FROM invoice_lines l
+    JOIN invoices i ON i.id = l.invoice_id
+    LEFT JOIN partners p ON p.id = i.partner_id
+    LEFT JOIN stocks stk ON stk.id = l.stock_id
+    LEFT JOIN LATERAL (
+        SELECT r.multiplier, r.divider 
+        FROM currency_rates r 
+        WHERE r.currency_id = COALESCE(l.currency_id, i.display_currency_id)
+        ORDER BY (r.valid_from <= i.date) DESC, r.valid_from DESC 
+        LIMIT 1
+    ) cr_line ON true
+    LEFT JOIN LATERAL (
+        SELECT r.multiplier, r.divider 
+        FROM currency_rates r 
+        WHERE r.currency_id = COALESCE(i.display_currency_id, l.currency_id)
+        ORDER BY (r.valid_from <= i.date) DESC, r.valid_from DESC 
+        LIMIT 1
+    ) cr_doc ON true
+    CROSS JOIN LATERAL (
+        SELECT 
+            (l.price * CASE 
+                WHEN COALESCE(l.currency_id, i.display_currency_id) IS NULL 
+                     OR COALESCE(l.currency_id, i.display_currency_id) = (SELECT id FROM def_cur) THEN 1.0
+                ELSE COALESCE(cr_line.multiplier / NULLIF(cr_line.divider, 0), 1.0)
+            END) AS unit_price_usd,
+            CASE 
+                WHEN COALESCE(i.display_currency_id, l.currency_id) IS NULL 
+                     OR COALESCE(i.display_currency_id, l.currency_id) = (SELECT id FROM def_cur) THEN 1.0
+                ELSE COALESCE(cr_doc.multiplier / NULLIF(cr_doc.divider, 0), 1.0)
+            END AS doc_rate
+    ) calc
+    LEFT JOIN LATERAL (
+        SELECT 
+            sp.price * CASE
+                WHEN sp.currency_id IS NULL OR sp.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                ELSE COALESCE(
+                    (SELECT r2.multiplier / NULLIF(r2.divider, 0)
+                     FROM currency_rates r2
+                     WHERE r2.currency_id = sp.currency_id
+                     ORDER BY (r2.valid_from <= i.date) DESC, r2.valid_from DESC
+                     LIMIT 1), 1.0)
+            END AS price_usd
+        FROM stock_prices sp 
+        WHERE sp.stock_id = l.stock_id 
+        ORDER BY (sp.valid_from <= i.date) DESC, sp.valid_from DESC 
+        LIMIT 1
+    ) lp ON true
+    LEFT JOIN LATERAL (
+        SELECT 
+            SUM(il2.quantity * il2.price) AS inv_subtotal,
+            COUNT(*) AS inv_lines_count
+        FROM invoice_lines il2
+        WHERE il2.invoice_id = i.id
+    ) inv_agg ON true
+    LEFT JOIN LATERAL (
+        SELECT COALESCE(SUM(
+            CASE id2.discount_type
+                WHEN 'Percentage' THEN 
+                    (l.quantity * calc.unit_price_usd) * id2.amount / 100.0
+                ELSE 
+                    (id2.amount * calc.doc_rate) * CASE
+                        WHEN COALESCE(inv_agg.inv_subtotal, 0) > 0 THEN (l.quantity * l.price) / inv_agg.inv_subtotal
+                        ELSE 1.0 / NULLIF(inv_agg.inv_lines_count, 0)
+                    END
+            END
+        ), 0) AS discount_usd
+        FROM invoice_discounts id2
+        WHERE id2.invoice_id = i.id
+    ) disc ON true
+    LEFT JOIN LATERAL (
+        SELECT SUM(
+            (io.amount * CASE 
+                WHEN io.currency_id IS NULL OR io.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                ELSE COALESCE(
+                    (SELECT r3.multiplier / NULLIF(r3.divider, 0)
+                     FROM currency_rates r3
+                     WHERE r3.currency_id = io.currency_id
+                     ORDER BY (r3.valid_from <= i.date) DESC, r3.valid_from DESC
+                     LIMIT 1), 1.0)
+            END) / NULLIF(inv_agg.inv_lines_count, 0)
+        ) AS overhead_amount
+        FROM invoice_overheads io
+        WHERE io.invoice_id = i.id
+    ) ovh ON true
+    WHERE i.date >= @start AND i.date <= @end
+      AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
+      AND (@comp IS NULL OR i.is_completed = @comp)
+      AND (cardinality(@whs) = 0 OR i.warehouse_id = ANY(@whs))
+)
+SELECT * 
+FROM raw_actions
+ORDER BY "TransactionDate" ASC
+LIMIT @take OFFSET @skip;
+""";
 
             var connStr = db.Database.GetConnectionString();
             await using var conn = new Npgsql.NpgsqlConnection(connStr);
@@ -543,44 +605,65 @@ public static class StocksEndpoints
                 new { start = startDate, end = endDate, stockGuid = filterStockGuid, comp = completed, whs = whIds, defCurId = defaultCurrencyId, take, skip },
                 cancellationToken: ct));
 
-            var results = rawResults.Select(r => new
+            var results = rawResults.Select(r =>
             {
-                TransactionId = (Guid)r.TransactionId,
-                TransactionCode = (string)r.TransactionCode,
-                TransactionDate = ((DateTimeOffset)r.TransactionDate).ToString("yyyy-MM-ddTHH:mm:ss"), // Без искажения
-                TransactionType = (string)r.TransactionType,
-                TransactionUserId = (string)r.TransactionUserId,
-                TransactionUserName = (string)r.TransactionUserName,
-                Author = (string)r.Author,
-                UserName = (string)r.UserName,
-                TransactionIsCompleted = (bool)r.TransactionIsCompleted,
-                TransactionIsDisabled = (bool)r.TransactionIsDisabled,
-                TransactionIsCash = (bool)r.TransactionIsCash,
-                TransactionTags = (string[])r.TransactionTags,
-                TransactionGroup = (string)r.TransactionGroup,
-                ActionId = (string)r.ActionId,
-                ActionWarehouseId = (string)r.ActionWarehouseId,
-                ActionRelatedObjectName = (string)r.ActionRelatedObjectName,
-                ActionStockId = (string)r.ActionStockId,
-                StockId = (string)r.StockId,
-                StockCode = (string)r.StockCode,
-                StockName = (string)r.StockName,
-                StockType = (string)r.StockType,
-                StockGroup = (string)r.StockGroup,
-                StockTags = (string[])r.StockTags,
-                RecommendedPrice = (decimal)r.RecommendedPrice,
-                ActionPrice = (decimal)r.ActionPrice,
-                ActionIncome = (decimal)r.ActionIncome,
-                ActionExpense = (decimal)r.ActionExpense,
-                ActionEffect = (decimal)r.ActionEffect,
-                GrandTotal = (decimal)r.GrandTotal,
-                RecommendedTotal = (decimal)r.RecommendedTotal,
-                GrandTotalInCustomCurrency = (decimal)r.GrandTotalInCustomCurrency
+                DateTime dtUtc;
+                if (r.TransactionDate is DateTimeOffset dto)
+                {
+                    dtUtc = dto.UtcDateTime;
+                }
+                else if (r.TransactionDate is DateTime dt)
+                {
+                    dtUtc = dt.Kind == DateTimeKind.Local ? dt.ToUniversalTime() : dt;
+                }
+                else
+                {
+                    dtUtc = Convert.ToDateTime(r.TransactionDate).ToUniversalTime();
+                }
+
+                string dateStr = dtUtc.ToString("yyyy-MM-ddTHH:mm:ss");
+
+                return new
+                {
+                    TransactionId = (Guid)r.TransactionId,
+                    TransactionCode = (string)r.TransactionCode,
+                    TransactionDate = dateStr,
+                    TransactionType = (string)r.TransactionType,
+                    TransactionUserId = (string)r.TransactionUserId,
+                    TransactionUserName = (string)r.TransactionUserName,
+                    Author = (string)r.Author,
+                    UserName = (string)r.UserName,
+                    TransactionIsCompleted = (bool)r.TransactionIsCompleted,
+                    TransactionIsDisabled = (bool)r.TransactionIsDisabled,
+                    TransactionIsCash = (bool)r.TransactionIsCash,
+                    TransactionTags = (string[])r.TransactionTags,
+                    TransactionGroup = (string)r.TransactionGroup,
+                    ActionId = (string)r.ActionId,
+                    ActionWarehouseId = (string)r.ActionWarehouseId,
+                    ActionRelatedObjectName = (string)r.ActionRelatedObjectName,
+                    ActionStockId = (string)r.ActionStockId,
+                    StockId = (string)r.StockId,
+                    StockCode = (string)r.StockCode,
+                    StockName = (string)r.StockName,
+                    StockType = (string)r.StockType,
+                    StockGroup = (string)r.StockGroup,
+                    StockTags = (string[])r.StockTags,
+                    RecommendedPrice = (decimal)r.RecommendedPrice,
+                    ActionPrice = (decimal)r.ActionPrice,
+                    ActionIncome = (decimal)r.ActionIncome,
+                    ActionExpense = (decimal)r.ActionExpense,
+                    ActionEffect = (decimal)r.ActionEffect,
+                    GrandTotal = (decimal)r.GrandTotal,
+                    RecommendedTotal = (decimal)r.RecommendedTotal,
+                    GrandTotalInCustomCurrency = (decimal)r.GrandTotalInCustomCurrency,
+                    ActionDiscount = (decimal)(r.ActionDiscount ?? 0m),
+                    ActionOverhead = (decimal)(r.ActionOverhead ?? 0m)
+                };
             }).ToList();
 
             return Results.Json(results, jsonOptions);
         })
-        .WithName("StockActionsGet");
+.WithName("StockActionsGet");
 
         // 7. СОХРАНЕНИЕ ТОВАРА
         Func<HttpRequest, MermerDbContext, Task<IResult>> saveStockHandler = async (request, db) =>
@@ -1023,6 +1106,7 @@ public static class StocksEndpoints
     }
 
     #region Helpers
+
     private static DateTimeOffset ParseSafeFilterOffset(string raw, bool isTill = false, string? fromRaw = null)
     {
         if (string.IsNullOrWhiteSpace(raw))

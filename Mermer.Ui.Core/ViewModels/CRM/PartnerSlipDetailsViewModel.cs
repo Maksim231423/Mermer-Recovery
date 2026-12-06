@@ -348,6 +348,21 @@ public class PartnerSlipDetailsViewModel :
                 if (string.IsNullOrEmpty(line.PartnerId))
                     throw new Exception(this["Field '{0}' is required", this["Partner"]]);
 
+                // АВТО-ПОДСТАНОВКА: не даем упасть валидации, если клиент заполнил только сумму кредита
+                if (line.CreditAmount > 0 && string.IsNullOrEmpty(line.CreditCurrencyId))
+                {
+                    line.CreditCurrencyId = !string.IsNullOrEmpty(line.DebitCurrencyId)
+                        ? line.DebitCurrencyId
+                        : Currencies?.List?.FirstOrDefault(c => c.IsDefault)?.Id ?? Currencies?.List?.FirstOrDefault()?.Id;
+                }
+
+                if (line.DebitAmount > 0 && string.IsNullOrEmpty(line.DebitCurrencyId))
+                {
+                    line.DebitCurrencyId = !string.IsNullOrEmpty(line.CreditCurrencyId)
+                        ? line.CreditCurrencyId
+                        : Currencies?.List?.FirstOrDefault(c => c.IsDefault)?.Id ?? Currencies?.List?.FirstOrDefault()?.Id;
+                }
+
                 if (line.DebitAmount > 0 && string.IsNullOrEmpty(line.DebitCurrencyId))
                     throw new Exception(this["Field '{0}' is required", this["Currency"]]);
 

@@ -51,6 +51,9 @@ public class StockSlipEntity
     [Column("warehouse_id")]
     public Guid? WarehouseId { get; set; }
 
+    [Column("display_currency_id")]
+    public Guid? DisplayCurrencyId { get; set; }
+
     [ForeignKey(nameof(UserId))]
     public UserEntity? User { get; set; }
 

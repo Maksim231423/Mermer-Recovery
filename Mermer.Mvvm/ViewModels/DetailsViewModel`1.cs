@@ -106,13 +106,40 @@ public class DetailsViewModel<T> : BaseViewModel, IMvxViewModel<string>, IMvxVie
         DirtynessController.ControlDocument<T>(Details, _ => IsDirty = true);
     }
 
+    // СТАЛО:
     protected override async Task OnLoad()
     {
         if (!string.IsNullOrEmpty(ItemId))
         {
-            Details = await Repository.GetAsync(ItemId);
+            try
+            {
+                Details = await Repository.GetAsync(ItemId);
+            }
+            catch (Exception repoEx)
+            {
+                string fetchError =
+                    $"[Сбой выполнения Repository.GetAsync]:\n" +
+                    $"• Сущность: {typeof(T).Name}\n" +
+                    $"• Запрошенный Id: {ItemId}\n" +
+                    $"• Тип репозитория: {Repository?.GetType().FullName}\n" +
+                    $"• Ошибка: {repoEx.Message}\n" +
+                    $"• Внутренняя ошибка: {repoEx.InnerException?.Message}";
+
+                throw new Exception(fetchError, repoEx);
+            }
+
             if (Details == null)
-                throw new Exception(this["Item was not found!"]);
+            {
+                string notFoundDetails =
+                    $"#Item was not found!\n\n" +
+                    $"[Диагностика загрузки документа]:\n" +
+                    $"• Сущность (T): {typeof(T).Name}\n" +
+                    $"• Идентификатор (ItemId): {ItemId}\n" +
+                    $"• Репозиторий: {Repository?.GetType().Name}\n" +
+                    $"• Статус: Сервер вернул пустой результат (null / 404 / 500) либо сбой десериализации JSON.";
+
+                throw new Exception(notFoundDetails);
+            }
         }
         else
         {

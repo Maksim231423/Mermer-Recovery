@@ -944,20 +944,22 @@ public class MainViewModel : BaseViewModel
     await this.NavigationService.Navigate<InvoiceDetailsViewModel, InvoiceType>(type);
   }
 
-  public ICommand ShowInvoicePaymentDataCommand
-  {
-    get
+    public ICommand ShowInvoicePaymentDataCommand
     {
-      return (ICommand) new MvxAsyncCommand<InvoiceType>(new Func<InvoiceType, Task>(this.ShowInvoicePaymentDataAsync), (Func<InvoiceType, bool>) (x => !this.IsBusy && this.AllowReporting && this._authService.TryAuthorizeAction((Enum) InvoiceType.Sales, (Enum) TransactionAccessLevel.ReadOwn)));
+        get
+        {
+            return new MvxAsyncCommand(
+                ShowInvoicePaymentDataAsync,
+                () => !this.IsBusy && (this.IsAdmin || this._authService.TryAuthorizeAction((Enum)InvoiceType.Sales, (Enum)TransactionAccessLevel.ReadOwn)));
+        }
     }
-  }
 
-  private async Task ShowInvoicePaymentDataAsync(InvoiceType type)
-  {
-    await this.NavigationService.Navigate<InvoicesWithPaymentInfoListViewModel>();
-  }
+    private async Task ShowInvoicePaymentDataAsync()
+    {
+        await this.NavigationService.Navigate<InvoicesWithPaymentInfoListViewModel>();
+    }
 
-  public ICommand ShowBillsCommand
+    public ICommand ShowBillsCommand
   {
     get
     {

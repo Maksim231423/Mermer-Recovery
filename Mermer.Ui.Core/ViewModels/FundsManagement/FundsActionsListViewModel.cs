@@ -76,6 +76,19 @@ public class FundsActionsListViewModel :
         try { this._loginService = Mvx.Resolve<ILoginService>(); } catch { }
         // Исключаем удаленные валюты из списка
         this.Currencies.Filter = c => !c.IsDisabled;
+
+        // Устанавливаем дефолтную кассу сразу до старта любых жизненных циклов
+        try
+        {
+            var appSettings = this._configurator.GetConfig<AppSettings>();
+            string defaultDepId = appSettings?.DefaultDepositoryId;
+            if (!string.IsNullOrEmpty(defaultDepId))
+            {
+                this._depositoryId = defaultDepId;
+                this._selectedDepositoryIds = new List<object> { defaultDepId };
+            }
+        }
+        catch { }
     }
 
     private string _depositoryId;
@@ -263,21 +276,61 @@ public class FundsActionsListViewModel :
 
         if (!this._loaded)
         {
-            this._selectedDepositoryIds = null;
-            this._depositoryId = null;
-            this._selectedDepository = null;
-            this.RaisePropertyChanged(nameof(SelectedDepositoryIds));
-            this.RaisePropertyChanged(nameof(DepositoryId));
-            this.RaisePropertyChanged(nameof(SelectedDepository));
-            this.RaisePropertyChanged(nameof(DepositoryIds));
+            if (this._parameter != null)
+            {
+                this.SelectedDepositoryIds = this._parameter.DepositoryIds?
+                    .Where(id => AccountSecurityHelper.CanRead(this._loginService, id))
+                    .Cast<object>()
+                    .ToList() ?? new List<object>();
+
+                this.DateFilterFrom = this._parameter.DateFrom;
+                this.DateFilterTill = this._parameter.DateTill;
+            }
+            else
+            {
+                var appSettings = this._configurator.GetConfig<AppSettings>();
+                string defaultDepId = appSettings?.DefaultDepositoryId;
+
+                if (!string.IsNullOrEmpty(defaultDepId) &&
+                    this.Depositories?.List != null &&
+                    this.Depositories.List.Any(d => d.Id == defaultDepId && !d.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, d.Id)))
+                {
+                    this._depositoryId = defaultDepId;
+                    this._selectedDepositoryIds = new List<object> { defaultDepId };
+                }
+                else
+                {
+                    var firstAllowed = this.Depositories?.List?.FirstOrDefault(d => !d.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, d.Id));
+                    if (firstAllowed != null)
+                    {
+                        this._depositoryId = firstAllowed.Id;
+                        this._selectedDepositoryIds = new List<object> { firstAllowed.Id };
+                    }
+                    else
+                    {
+                        this._selectedDepositoryIds = null;
+                        this._depositoryId = null;
+                    }
+                }
+
+                this._selectedDepository = null;
+                this.RaisePropertyChanged(nameof(SelectedDepositoryIds));
+                this.RaisePropertyChanged(nameof(DepositoryId));
+                this.RaisePropertyChanged(nameof(SelectedDepository));
+                this.RaisePropertyChanged(nameof(DepositoryIds));
+            }
+
             this._loaded = true;
+
+            // Пересчитываем боковые плитки-счетчики уже с точно примененной кассой
+            if (this.Filters != null && this.Filters.Any())
+            {
+                await Task.WhenAll(this.Filters.Select(f => f.Initialize()));
+            }
         }
 
-        // По умолчанию пусто, то есть (none)
         this._currencyId = null;
         this.RaisePropertyChanged(nameof(CurrencyId));
-
-        _loaded = true;
     }
 
     private void ApplyCustomCurrencyRate()

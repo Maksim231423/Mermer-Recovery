@@ -8,7 +8,7 @@
     <Nullable>disable</Nullable>
     <LangVersion>latest</LangVersion>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
-    <ApplicationIcon>binyat_icon_003_d85_icon.ico</ApplicationIcon>
+    <ApplicationIcon>resources\Background.ico</ApplicationIcon>
     <ApplicationManifest>app.manifest</ApplicationManifest>
   </PropertyGroup>
 
@@ -146,6 +146,10 @@
   </ItemGroup>
 
   <ItemGroup>
+    <None Remove="resources\Background.svg" />
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="appsettings.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -220,15 +224,26 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Resource Include="resources\Background.svg">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </Resource>
+  </ItemGroup>
+
+  <ItemGroup>
     <None Update="INSTRUCTION.txt">
       <CopyToOutputDirectory>Always</CopyToOutputDirectory>
     </None>
   </ItemGroup>
 
+  <ItemGroup>
+    <Resource Update="resources\Background.ico">
+      <CopyToOutputDirectory>Never</CopyToOutputDirectory>
+    </Resource>
+  </ItemGroup>
+
   <Target Name="BuildAndCopyUpdater" BeforeTargets="Build">
     <!-- 1. Принудительно собираем проект Mermer.Updater перед сборкой клиента -->
-    <MSBuild Projects="$(MSBuildProjectDirectory)\..\Mermer.Updater\Mermer.Updater.csproj"
-             Properties="Configuration=$(Configuration);Platform=AnyCPU" />
+    <MSBuild Projects="$(MSBuildProjectDirectory)\..\Mermer.Updater\Mermer.Updater.csproj" Properties="Configuration=$(Configuration);Platform=AnyCPU" />
 
     <PropertyGroup>
       <UpdaterOutputDir>$(MSBuildProjectDirectory)\..\Mermer.Updater\bin\$(Configuration)\net8.0</UpdaterOutputDir>
@@ -240,8 +255,6 @@
       <UpdaterFiles Include="$(UpdaterOutputDir)\Mermer.Updater.*" />
     </ItemGroup>
 
-    <Copy SourceFiles="@(UpdaterFiles)"
-          DestinationFolder="$(TargetDir)"
-          SkipUnchangedFiles="false" />
+    <Copy SourceFiles="@(UpdaterFiles)" DestinationFolder="$(TargetDir)" SkipUnchangedFiles="false" />
   </Target>
 </Project>

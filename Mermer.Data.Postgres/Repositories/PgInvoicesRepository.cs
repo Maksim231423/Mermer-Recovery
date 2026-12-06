@@ -67,8 +67,7 @@ public class PgInvoicesRepository : IInvoicesRepository
                 i.display_currency_id
             FROM invoices i
             WHERE i.date >= @from AND i.date < @till
-              AND i.is_disabled = false
-            ORDER BY i.date DESC
+            ORDER BY i.date ASC
             LIMIT 100000
         ),
         invoices_with_rates AS (
@@ -171,7 +170,7 @@ public class PgInvoicesRepository : IInvoicesRepository
         LEFT JOIN discounts_agg da ON da.invoice_id = iwr.id
         LEFT JOIN payments_agg  pa ON pa.invoice_id = iwr.id
         LEFT JOIN overheads_agg oa ON oa.invoice_id = iwr.id
-        ORDER BY iwr.date DESC;
+        ORDER BY iwr.date ASC;
         """;
 
         await using var conn = new NpgsqlConnection(_connectionString);
@@ -213,7 +212,7 @@ public class PgInvoicesRepository : IInvoicesRepository
         var safeTill = ToSafeUtcTill(till);
 
         return await _db.Invoices
-            .Where(i => i.Date >= safeFrom && i.Date < safeTill && !i.IsDisabled)
+            .Where(i => i.Date >= safeFrom && i.Date < safeTill)
             .CountAsync(ct);
     }
 
@@ -362,10 +361,9 @@ public class PgInvoicesRepository : IInvoicesRepository
                 ) AS last_payment_date
         ) act ON true
         WHERE i.date >= @from AND i.date < @till
-          AND i.is_disabled = false
-          AND (@officeId  IS NULL OR i.office_id  = @officeId)
-          AND (@partnerId IS NULL OR i.partner_id = @partnerId)
-        ORDER BY i.date DESC
+        AND (@officeId  IS NULL OR i.office_id  = @officeId)
+        AND (@partnerId IS NULL OR i.partner_id = @partnerId)
+        ORDER BY i.date ASC
         """;
 
         await using var conn = new NpgsqlConnection(_connectionString);
@@ -409,11 +407,10 @@ public class PgInvoicesRepository : IInvoicesRepository
         var safeTill = ToSafeUtcTill(till);
 
         return await _db.Invoices
-            .Where(i => i.Date >= safeFrom && i.Date < safeTill
-                     && !i.IsDisabled
-                     && (officeGuid == null || i.OfficeId == officeGuid)
-                     && (partnerGuid == null || i.PartnerId == partnerGuid))
-            .CountAsync(ct);
+             .Where(i => i.Date >= safeFrom && i.Date < safeTill
+                      && (officeGuid == null || i.OfficeId == officeGuid)
+                      && (partnerGuid == null || i.PartnerId == partnerGuid))
+             .CountAsync(ct);
     }
 
     public async Task<Invoice> CreateAsync(Invoice model, CancellationToken ct = default)
@@ -785,4 +782,24 @@ public class PgInvoicesRepository : IInvoicesRepository
             SortOrder = o.SortOrder
         };
     }
+
+
+    private static DateTimeOffset ToDbDateTimeOffset(DateTime dt)
+    {
+        DateTime local = dt.Kind == DateTimeKind.Utc ? dt.ToLocalTime() : dt;
+        return new DateTimeOffset(local.Year, local.Month, local.Day, local.Hour, local.Minute, local.Second, TimeSpan.Zero);
+    }
+
+    private static DateTime ToWallClockDateTime(object? val)
+    {
+        if (val == null || val is DBNull) return default;
+        if (val is DateTimeOffset dto) return DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Unspecified);
+        if (val is DateTime dt) return DateTime.SpecifyKind(dt, DateTimeKind.Unspecified);
+        if (DateTimeOffset.TryParse(val.ToString(), out var parsedDto)) return DateTime.SpecifyKind(parsedDto.DateTime, DateTimeKind.Unspecified);
+        if (DateTime.TryParse(val.ToString(), out var parsedDt)) return DateTime.SpecifyKind(parsedDt, DateTimeKind.Unspecified);
+        return default;
+    }
+
+    private static DateTime? ToNullableWallClockDateTime(object? val) =>
+        val == null || val is DBNull ? null : (ToWallClockDateTime(val) is var dt && dt == default ? null : dt);
 }

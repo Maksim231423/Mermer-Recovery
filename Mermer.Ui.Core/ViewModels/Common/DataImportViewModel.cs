@@ -106,22 +106,20 @@ public class DataImportViewModel :
 
                 // 2. Генерируем список колонок, начиная с 0-го индекса
                 var columnsList = new List<ListHelper<int>>();
-                for (int i = 0; i < 50; i++) // Изменено: начинаем с 0, чтобы поймать Pair
+                for (int i = 0; i < 50; i++)
                 {
-                    string headerText = $"Column {i + 1}";
                     try
                     {
-                        // Ряд 0 — это наша шапка (Pair, Date и т.д.)
+                        // Ряд 0 — шапка Excel-файла; пустые столбцы и столбцы за пределами таблицы пропускаем
                         object headerObj = _excelReaderService.GetValue(0, i);
+                        string headerText = headerObj?.ToString()?.Trim();
 
-                        if (headerObj != null && !string.IsNullOrWhiteSpace(headerObj.ToString()))
+                        if (!string.IsNullOrWhiteSpace(headerText))
                         {
-                            headerText = headerObj.ToString();
+                            columnsList.Add(new ListHelper<int> { Value = i, Text = headerText });
                         }
                     }
                     catch { }
-
-                    columnsList.Add(new ListHelper<int> { Value = i, Text = headerText });
                 }
                 Columns = columnsList;
             });

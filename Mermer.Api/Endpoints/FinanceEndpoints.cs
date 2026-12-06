@@ -35,9 +35,8 @@ public static class FinanceEndpoints
                 int take = limit.HasValue ? Math.Clamp(limit.Value, 1, 50000) : 50000;
                 int skip = offset.GetValueOrDefault(0);
 
-                var query = db.FundsSlips
-                    .AsNoTracking()
-                    .Where(s => !s.IsDisabled);
+        var query = db.FundsSlips
+            .AsNoTracking();
 
         if (from.HasValue && from.Value.Year > 2000)
         {
@@ -77,14 +76,14 @@ public static class FinanceEndpoints
 
                 // Загружаем полные сущности со строками Lines без урезания через промежуточный Select
                 var rawSlips = await query
-                    .OrderByDescending(s => s.Date)
+                    .OrderBy(s => s.Date)
                     .Skip(skip)
                     .Take(take)
                     .Include(s => s.Lines)
                     .AsSplitQuery()
                     .ToListAsync(ct);
 
-                var defaultCurrency = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault && !c.IsDisabled, ct)
+        var defaultCurrency = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault && !c.IsDisabled, ct)
                                       ?? await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => !c.IsDisabled, ct);
                 var defaultCurrencyId = defaultCurrency?.Id.ToString();
 
@@ -447,7 +446,7 @@ public static class FinanceEndpoints
 
         financeGroup.MapGet("/slips/count", async (DateTimeOffset? from, DateTimeOffset? till, string? depositoryId, MermerDbContext db, CancellationToken ct) =>
         {
-            var query = db.FundsSlips.AsNoTracking().Where(s => !s.IsDisabled);
+            var query = db.FundsSlips.AsNoTracking();
 
             query = query.Where(s => s.FundsSlipType != null &&
                                      (s.FundsSlipType.ToLower().Contains("opening") ||
@@ -494,7 +493,7 @@ public static class FinanceEndpoints
             var monthStart = DateTime.SpecifyKind(new DateTime(today.Year, today.Month, 1), DateTimeKind.Utc);
             var pastMonthStart = monthStart.AddMonths(-1);
 
-            var baseQuery = db.FundsSlips.AsNoTracking().Where(s => !s.IsDisabled && s.FundsSlipType != null &&
+            var baseQuery = db.FundsSlips.AsNoTracking().Where(s => s.FundsSlipType != null &&
                 (s.FundsSlipType.ToLower().Contains("opening") || s.FundsSlipType.ToLower().Contains("revision")));
 
             // Считаем строго каждый интервал без наложений
@@ -1140,7 +1139,7 @@ public static class FinanceEndpoints
 
             var query = db.DailyFundsRegisteries
                 .AsNoTracking()
-                .Where(r => !r.IsDisabled && r.Date >= startDate && r.Date <= endDate);
+                .Where(r => r.Date >= startDate && r.Date <= endDate);
 
             if (Guid.TryParse(depositoryId, out var depGuid))
                 query = query.Where(r => r.DepositoryId == depGuid);
@@ -1193,7 +1192,7 @@ public static class FinanceEndpoints
 
         registryGroup.MapGet("/count", async (DateTimeOffset? from, DateTimeOffset? till, string? depositoryId, MermerDbContext db, CancellationToken ct) =>
         {
-            var query = db.DailyFundsRegisteries.AsNoTracking().Where(r => !r.IsDisabled);
+            var query = db.DailyFundsRegisteries.AsNoTracking();
 
             if (from.HasValue && from.Value.Year > 2000)
             {
@@ -1240,7 +1239,7 @@ public static class FinanceEndpoints
             var monthStart = DateTime.SpecifyKind(new DateTime(today.Year, today.Month, 1), DateTimeKind.Utc);
             var pastMonthStart = monthStart.AddMonths(-1);
 
-            var baseQuery = db.DailyFundsRegisteries.AsNoTracking().Where(r => !r.IsDisabled);
+            var baseQuery = db.DailyFundsRegisteries.AsNoTracking();
 
             var countToday = await baseQuery.CountAsync(r => r.Date >= todayStart && r.Date < tomorrowStart, ct);
             var countYesterday = await baseQuery.CountAsync(r => r.Date >= yesterdayStart && r.Date < todayStart, ct);
@@ -1451,14 +1450,25 @@ public static class FinanceEndpoints
         routes.MapGet("/api/finance/actions/count", async (DateTimeOffset? from, DateTimeOffset? till, bool? isCompleted, HttpRequest req, MermerDbContext db, CancellationToken ct) =>
         {
             var startDate = from.HasValue && from.Value.Year > 2000
-    ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
-    : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
+            ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
+            : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
             DateTime endDate;
             if (till.HasValue && till.Value.Year < 2099)
             {
                 var rawTill = till.Value.DateTime;
-                var tDt = rawTill.TimeOfDay == TimeSpan.Zero ? rawTill.Date.AddDays(1).AddTicks(-1) : rawTill;
+                DateTime tDt;
+                if (rawTill.TimeOfDay == TimeSpan.Zero)
+                {
+                    if (from.HasValue && rawTill.Date > from.Value.DateTime.Date)
+                        tDt = rawTill.AddTicks(-1);
+                    else
+                        tDt = rawTill.Date.AddDays(1).AddTicks(-1);
+                }
+                else
+                {
+                    tDt = rawTill;
+                }
                 endDate = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
             }
             else
@@ -1483,7 +1493,7 @@ public static class FinanceEndpoints
                 .ToList();
 
             var slipsQuery = db.FundsSlips.AsNoTracking()
-                .Where(s => s.Date >= startDate && s.Date <= endDate && !s.IsDisabled);
+                .Where(s => s.Date >= startDate && s.Date <= endDate);
             if (completedFilter.HasValue)
                 slipsQuery = slipsQuery.Where(s => s.IsCompleted == completedFilter.Value);
             if (depGuids.Any())
@@ -1492,7 +1502,7 @@ public static class FinanceEndpoints
             int slipsCount = await slipsQuery.SelectMany(s => s.Lines).CountAsync(ct);
 
             var expenseQuery = db.ExpenseSlips.AsNoTracking()
-                .Where(e => e.Date >= startDate && e.Date <= endDate && !e.IsDisabled);
+                .Where(e => e.Date >= startDate && e.Date <= endDate);
             if (completedFilter.HasValue)
                 expenseQuery = expenseQuery.Where(e => e.IsCompleted == completedFilter.Value);
             if (depGuids.Any())
@@ -1501,7 +1511,7 @@ public static class FinanceEndpoints
             int expenseCount = await expenseQuery.SelectMany(e => e.Lines).CountAsync(ct);
 
             var transfersQuery = db.FundsTransfers.AsNoTracking()
-                .Where(t => t.Date >= startDate && t.Date <= endDate && !t.IsDisabled);
+                .Where(t => t.Date >= startDate && t.Date <= endDate);
             if (completedFilter.HasValue)
                 transfersQuery = transfersQuery.Where(t => t.IsCompleted == completedFilter.Value);
 
@@ -1526,18 +1536,23 @@ public static class FinanceEndpoints
                 transfersCount = totalTransferLines * 2;
             }
 
-            // Подсчет накладных с привязкой к кассе
+            // Подсчет строк движений по накладным с привязкой к кассе (каждый платеж и сдача — отдельная строка)
             DateTimeOffset startOffset = startDate;
             DateTimeOffset endOffset = endDate;
 
             var invoicesQuery = db.Invoices.AsNoTracking()
-                .Where(i => i.Date >= startOffset && i.Date <= endOffset && !i.IsDisabled && i.DepositoryId.HasValue);
+                .Where(i => i.Date >= startOffset && i.Date <= endOffset && i.DepositoryId.HasValue);
             if (completedFilter.HasValue)
                 invoicesQuery = invoicesQuery.Where(i => i.IsCompleted == completedFilter.Value);
             if (depGuids.Any())
                 invoicesQuery = invoicesQuery.Where(i => depGuids.Contains(i.DepositoryId.Value));
 
-            int invoicesCount = await invoicesQuery.CountAsync(ct);
+            // Считаем все строки оплат (Payment + Change)
+            int invoicePaymentsLines = await invoicesQuery.SelectMany(i => i.Payments).CountAsync(ct);
+            // Плюс накладные без явных записей оплат (где берется 1 строка из итогов товара)
+            int invoicesWithoutPayments = await invoicesQuery.CountAsync(i => !i.Payments.Any() && i.Lines.Any(), ct);
+
+            int invoicesCount = invoicePaymentsLines + invoicesWithoutPayments;
 
             return Results.Ok(new { count = slipsCount + expenseCount + transfersCount + invoicesCount });
         }).WithTags("FundsActions");
@@ -1546,14 +1561,25 @@ public static class FinanceEndpoints
         {
             int take = limit.HasValue ? Math.Clamp(limit.Value, 1, 50000) : 10000;
             var startDate = from.HasValue && from.Value.Year > 2000
-    ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
-    : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
+            ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
+            : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
             DateTime endDate;
             if (till.HasValue && till.Value.Year < 2099)
             {
                 var rawTill = till.Value.DateTime;
-                var tDt = rawTill.TimeOfDay == TimeSpan.Zero ? rawTill.Date.AddDays(1).AddTicks(-1) : rawTill;
+                DateTime tDt;
+                if (rawTill.TimeOfDay == TimeSpan.Zero)
+                {
+                    if (from.HasValue && rawTill.Date > from.Value.DateTime.Date)
+                        tDt = rawTill.AddTicks(-1);
+                    else
+                        tDt = rawTill.Date.AddDays(1).AddTicks(-1);
+                }
+                else
+                {
+                    tDt = rawTill;
+                }
                 endDate = DateTime.SpecifyKind(tDt, DateTimeKind.Utc);
             }
             else
@@ -1585,21 +1611,27 @@ public static class FinanceEndpoints
                 .OrderByDescending(r => r.ValidFrom)
                 .ToListAsync(ct);
 
+            
             // Локальная функция пересчета любой валюты в базовую (USD)
             decimal ConvertToBaseCurrency(decimal amount, Guid? currencyId, DateTime docDate)
             {
                 if (amount == 0m || currencyId == null || currencyId == defaultCurrencyId)
                     return amount;
 
+                var targetDate = docDate.Date;
+
+                // Сравниваем строго по календарной дате дня (.Date), а при совпадении берем самый свежий по ID/времени
                 var matchedRate = allRates
-                    .Where(r => r.CurrencyId == currencyId.Value && r.ValidFrom <= docDate)
+                    .Where(r => r.CurrencyId == currencyId.Value && r.ValidFrom.Date <= targetDate)
                     .OrderByDescending(r => r.ValidFrom)
                     .FirstOrDefault()
-                    ?? allRates.FirstOrDefault(r => r.CurrencyId == currencyId.Value);
+                    // Fallback: если все даты в будущем — берем самый первый актуальный курс валюты
+                    ?? allRates.Where(r => r.CurrencyId == currencyId.Value).OrderByDescending(r => r.ValidFrom).FirstOrDefault();
 
                 if (matchedRate != null && matchedRate.Divider != 0m)
                 {
-                    return Math.Round(amount * matchedRate.Multiplier / matchedRate.Divider, 2, MidpointRounding.AwayFromZero);
+                    // Округляем до 4 знаков, чтобы не терять точность при обратной конвертации
+                    return Math.Round(amount * matchedRate.Multiplier / matchedRate.Divider, 4, MidpointRounding.AwayFromZero);
                 }
 
                 return amount;
@@ -1622,7 +1654,7 @@ public static class FinanceEndpoints
             var slipsQuery = db.FundsSlips
                 .Include(s => s.Lines)
                 .AsNoTracking()
-                .Where(s => s.Date >= startDate && s.Date <= endDate && !s.IsDisabled);
+                .Where(s => s.Date >= startDate && s.Date <= endDate);
 
             if (completedFilter.HasValue)
                 slipsQuery = slipsQuery.Where(s => s.IsCompleted == completedFilter.Value);
@@ -1678,7 +1710,7 @@ public static class FinanceEndpoints
             var expenseQuery = db.ExpenseSlips
                 .Include(e => e.Lines)
                 .AsNoTracking()
-                .Where(e => e.Date >= startDate && e.Date <= endDate && !e.IsDisabled);
+                .Where(e => e.Date >= startDate && e.Date <= endDate);
 
             if (completedFilter.HasValue)
                 expenseQuery = expenseQuery.Where(e => e.IsCompleted == completedFilter.Value);
@@ -1729,7 +1761,7 @@ public static class FinanceEndpoints
             var transfersQuery = db.FundsTransfers
                 .Include(t => t.Lines)
                 .AsNoTracking()
-                .Where(t => t.Date >= startDate && t.Date <= endDate && !t.IsDisabled);
+                .Where(t => t.Date >= startDate && t.Date <= endDate);
 
             if (completedFilter.HasValue)
                 transfersQuery = transfersQuery.Where(t => t.IsCompleted == completedFilter.Value);
@@ -1824,7 +1856,7 @@ public static class FinanceEndpoints
                 .Include(i => i.Payments)
                 .Include(i => i.Lines)
                 .AsNoTracking()
-                .Where(i => i.Date >= startOffset && i.Date <= endOffset && !i.IsDisabled && i.DepositoryId.HasValue);
+                .Where(i => i.Date >= startOffset && i.Date <= endOffset && i.DepositoryId.HasValue);
 
             if (completedFilter.HasValue)
                 invoicesQuery = invoicesQuery.Where(i => i.IsCompleted == completedFilter.Value);
@@ -1849,15 +1881,34 @@ public static class FinanceEndpoints
                         var payCurId = pay.CurrencyId ?? inv.DisplayCurrencyId ?? defaultCurrencyId;
                         decimal basePayAmount = ConvertToBaseCurrency(pay.Amount, payCurId, docDate);
 
-                        decimal income = isIncome ? basePayAmount : 0m;
-                        decimal expense = !isIncome ? basePayAmount : 0m;
+                        // Проверяем, является ли запись сдачей покупателю
+                        bool isChange = string.Equals(pay.PaymentType, "Change", StringComparison.OrdinalIgnoreCase);
+
+                        // Для продажи (Sales): платеж покупателя — это Income, а сдача покупателю — это Expense!
+                        decimal income = 0m;
+                        decimal expense = 0m;
+
+                        if (isIncome) // Sales, PurchaseReturn
+                        {
+                            if (isChange)
+                                expense = basePayAmount; // Сдача выходит из кассы
+                            else
+                                income = basePayAmount;  // Внесенные деньги заходят в кассу
+                        }
+                        else // Purchase, SalesReturn
+                        {
+                            if (isChange)
+                                income = basePayAmount;  // Сдача, полученная нами от поставщика
+                            else
+                                expense = basePayAmount; // Оплата поставщику
+                        }
 
                         actions.Add(new
                         {
                             TransactionId = inv.Id.ToString(),
                             TransactionCode = inv.Code ?? "",
-                            TransactionDate = inv.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
-                            TransactionType = inv.InvoiceType ?? "Sales",
+                            TransactionDate = inv.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
+                            TransactionType = isChange ? "Change" : (inv.InvoiceType ?? "Sales"),
                             TransactionUserId = inv.UserId?.ToString(),
                             TransactionUserName = inv.UserName,
                             TransactionIsCompleted = inv.IsCompleted,
@@ -1895,7 +1946,7 @@ public static class FinanceEndpoints
                         {
                             TransactionId = inv.Id.ToString(),
                             TransactionCode = inv.Code ?? "",
-                            TransactionDate = inv.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                            TransactionDate = inv.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                             TransactionType = inv.InvoiceType ?? "Sales",
                             TransactionUserId = inv.UserId?.ToString(),
                             TransactionUserName = inv.UserName,
@@ -2184,7 +2235,7 @@ public static class FinanceEndpoints
         var tagDict = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
 
         var slipGroups = await db.FundsSlips.AsNoTracking()
-            .Where(s => !string.IsNullOrEmpty(s.Group) && !s.IsDisabled)
+            .Where(s => !string.IsNullOrEmpty(s.Group))
             .GroupBy(s => s.Group!)
             .Select(g => new { Key = g.Key, Count = g.Count() })
             .ToListAsync(ct);
@@ -2196,7 +2247,7 @@ public static class FinanceEndpoints
         }
 
         var slipTags = await db.FundsSlips.AsNoTracking()
-            .Where(s => s.Tags != null && !s.IsDisabled)
+            .Where(s => s.Tags != null)
             .Select(s => s.Tags!)
             .ToListAsync(ct);
 
@@ -2207,7 +2258,7 @@ public static class FinanceEndpoints
         }
 
         var expenseGroups = await db.ExpenseSlips.AsNoTracking()
-            .Where(s => !string.IsNullOrEmpty(s.GroupName) && !s.IsDisabled)
+            .Where(s => !string.IsNullOrEmpty(s.GroupName))
             .GroupBy(s => s.GroupName!)
             .Select(g => new { Key = g.Key, Count = g.Count() })
             .ToListAsync(ct);
@@ -2219,7 +2270,7 @@ public static class FinanceEndpoints
         }
 
         var expenseTags = await db.ExpenseSlips.AsNoTracking()
-            .Where(s => s.Tags != null && !s.IsDisabled)
+            .Where(s => s.Tags != null)
             .Select(s => s.Tags!)
             .ToListAsync(ct);
 
@@ -2230,7 +2281,7 @@ public static class FinanceEndpoints
         }
 
         var transferGroups = await db.FundsTransfers.AsNoTracking()
-            .Where(s => !string.IsNullOrEmpty(s.Group) && !s.IsDisabled)
+            .Where(s => !string.IsNullOrEmpty(s.Group))
             .GroupBy(s => s.Group!)
             .Select(g => new { Key = g.Key, Count = g.Count() })
             .ToListAsync(ct);
@@ -2242,7 +2293,7 @@ public static class FinanceEndpoints
         }
 
         var transferTags = await db.FundsTransfers.AsNoTracking()
-            .Where(s => s.Tags != null && !s.IsDisabled)
+            .Where(s => s.Tags != null)
             .Select(s => s.Tags!)
             .ToListAsync(ct);
 
@@ -2253,7 +2304,7 @@ public static class FinanceEndpoints
         }
 
         var regGroups = await db.DailyFundsRegisteries.AsNoTracking()
-            .Where(s => !string.IsNullOrEmpty(s.GroupName) && !s.IsDisabled)
+            .Where(s => !string.IsNullOrEmpty(s.GroupName))
             .GroupBy(s => s.GroupName!)
             .Select(g => new { Key = g.Key, Count = g.Count() })
             .ToListAsync(ct);
@@ -2265,7 +2316,7 @@ public static class FinanceEndpoints
         }
 
         var regTags = await db.DailyFundsRegisteries.AsNoTracking()
-            .Where(s => s.Tags != null && !s.IsDisabled)
+            .Where(s => s.Tags != null)
             .Select(s => s.Tags!)
             .ToListAsync(ct);
 

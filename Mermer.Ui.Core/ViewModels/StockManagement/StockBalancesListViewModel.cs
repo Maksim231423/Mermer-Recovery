@@ -256,8 +256,22 @@ public class StockBalancesListViewModel :
 
         if (!this._initialized)
         {
-            this._selectedWarehouseIds = null;
-            this._warehouseId = null;
+            var appSettings = this._configurator.GetConfig<AppSettings>();
+            string defaultWhId = appSettings?.DefaultWarehouseId;
+
+            if (!string.IsNullOrEmpty(defaultWhId) &&
+                this.Warehouses?.List != null &&
+                this.Warehouses.List.Any(w => w.Id == defaultWhId && !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id)))
+            {
+                this._warehouseId = defaultWhId;
+                this._selectedWarehouseIds = new List<object> { defaultWhId };
+            }
+            else
+            {
+                this._selectedWarehouseIds = null;
+                this._warehouseId = null;
+            }
+
             this._selectedWarehouse = null;
             this.RaisePropertyChanged(nameof(SelectedWarehouseIds));
             this.RaisePropertyChanged(nameof(WarehouseId));

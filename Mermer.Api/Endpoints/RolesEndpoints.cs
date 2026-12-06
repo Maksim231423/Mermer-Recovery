@@ -28,7 +28,7 @@ public static class RolesEndpoints
         // 1. GET /api/roles
         group.MapGet("/", async (MermerDbContext db, CancellationToken ct) =>
         {
-            var roles = await db.Roles.AsNoTracking().Where(r => !r.IsDisabled).ToListAsync(ct);
+            var roles = await db.Roles.AsNoTracking().ToListAsync(ct);
             var result = roles.Select(r => new RoleDto
             {
                 Id = r.Id.ToString(),

@@ -22,38 +22,65 @@ public static class AggregatedReportsEndpoints
 
         group.MapGet("/", async (HttpRequest req, MermerDbContext db, CancellationToken ct) =>
         {
-            // По умолчанию - за последний месяц до конца сегодняшнего дня
+            // Поддерживаем как dateFrom/dateTill, так и from/till
+            string? fromStr = req.Query["dateFrom"].FirstOrDefault() ?? req.Query["from"].FirstOrDefault();
+            string? tillStr = req.Query["dateTill"].FirstOrDefault() ?? req.Query["till"].FirstOrDefault();
+
             DateTime dateFrom = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddMonths(-1), DateTimeKind.Utc);
             DateTime dateTill = DateTime.SpecifyKind(DateTime.UtcNow.Date.AddDays(1), DateTimeKind.Utc);
 
-            string? fromStr = req.Query["dateFrom"].FirstOrDefault();
+            DateTime? parsedFrom = null;
+
             if (!string.IsNullOrEmpty(fromStr))
             {
-                var clean = fromStr.Replace(" ", "+");
-                // DateTimeOffset парсит строку, а .DateTime берет точные настенные часы без часового сдвига
+                var clean = fromStr.Replace(" ", "+").Trim();
                 if (DateTimeOffset.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtoF))
-                    dateFrom = DateTime.SpecifyKind(dtoF.DateTime, DateTimeKind.Utc);
+                    parsedFrom = dtoF.DateTime;
                 else if (DateTime.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var pf))
-                    dateFrom = DateTime.SpecifyKind(pf, DateTimeKind.Utc);
+                    parsedFrom = pf;
+
+                if (parsedFrom.HasValue)
+                    dateFrom = DateTime.SpecifyKind(parsedFrom.Value, DateTimeKind.Utc);
             }
 
-            string? tillStr = req.Query["dateTill"].FirstOrDefault();
             if (!string.IsNullOrEmpty(tillStr))
             {
-                var clean = tillStr.Replace(" ", "+");
-                DateTime dt;
+                var clean = tillStr.Replace(" ", "+").Trim();
+                DateTime? parsedTill = null;
+
                 if (DateTimeOffset.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dtoT))
-                    dt = dtoT.DateTime;
+                    parsedTill = dtoT.DateTime;
                 else if (DateTime.TryParse(clean, CultureInfo.InvariantCulture, DateTimeStyles.None, out var pt))
-                    dt = pt;
-                else
-                    dt = dateTill;
+                    parsedTill = pt;
 
-                // Если передана дата без времени (00:00:00), берем начало следующего дня (в SQL условие date < @till)
-                if (dt.TimeOfDay == TimeSpan.Zero)
-                    dt = dt.Date.AddDays(1);
+                if (parsedTill.HasValue)
+                {
+                    var dt = parsedTill.Value;
 
-                dateTill = DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+                    // Если время 00:00:00:
+                    // Проверяем, прислал ли клиент уже следующий день (DateFilterTillInclusive)
+                    if (dt.TimeOfDay == TimeSpan.Zero)
+                    {
+                        if (parsedFrom.HasValue && dt.Date > parsedFrom.Value.Date)
+                        {
+                            // Клиент уже передал начало следующего дня для условия date < @till — второй раз AddDays НЕ делаем!
+                        }
+                        else
+                        {
+                            dt = dt.Date.AddDays(1);
+                        }
+                    }
+
+                    dateTill = DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+                }
+            }
+
+            // Защита от перевернутых дат в UI
+            if (dateFrom > dateTill)
+            {
+                var temp = dateFrom;
+                dateFrom = dateTill;
+                dateTill = temp;
             }
 
             var officeIds = req.Query["officeId"]

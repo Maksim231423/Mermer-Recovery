@@ -36,6 +36,9 @@ public class StockSlipLineEntity
     [Column("sort_order")]
     public int SortOrder { get; set; }
 
+    [Column("currency_id")]
+    public Guid? CurrencyId { get; set; }
+
     [ForeignKey(nameof(StockId))]
     public StockEntity? Stock { get; set; }
 

@@ -18,7 +18,10 @@
         <Grid>
             <dxlc:LayoutControl VerticalAlignment="Center" HorizontalAlignment="Center" Orientation="Vertical"
                           IsEnabled="{Binding IsBusy, Converter={dxmvvm:BooleanNegationConverter}}">
-                <Image Source="../Resources/binyat-icon-004.png" Width="240" Height="240"/>
+                <!-- СТАЛО: -->
+                <dx:DXImage Source="{dx:SvgImageSource Uri='pack://application:,,,/Mermer.Ui.Pc;component/Resources/Background.svg'}" 
+            Width="240" Height="240" 
+            Stretch="Uniform"/>
                 <dxlc:LayoutGroup Orientation="Horizontal" Margin="0,0,0,50" HorizontalAlignment="Center">
                     <TextBlock Text="Mermer ERP" TextAlignment="Right"/>
                     <TextBlock x:Name="VersionText" Loaded="LoginView_OnLoaded"/>

@@ -23,7 +23,6 @@ public static class DepositoriesEndpoints
         {
             var depositories = await db.Depositories
                 .AsNoTracking()
-                .Where(d => !d.IsDisabled)
                 .OrderBy(d => d.Name)
                 .ToListAsync(ct);
 
@@ -57,7 +56,6 @@ public static class DepositoriesEndpoints
         {
             var depositories = await db.Depositories
                 .AsNoTracking()
-                .Where(d => !d.IsDisabled)
                 .ToListAsync(ct);
 
             var allTags = new List<string>();

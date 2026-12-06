@@ -251,8 +251,23 @@ public class PartnerBalancesListViewModel :
 
         if (!this._loaded)
         {
-            this._selectedOfficeIds = null;
-            this._officeId = null;
+            // Считываем филиал/офис по умолчанию из настроек (AUTOPARTS)
+            var appSettings = this._configurator.GetConfig<AppSettings>();
+            string defaultOfficeId = appSettings?.DefaultOfficeId;
+
+            if (!string.IsNullOrEmpty(defaultOfficeId) &&
+                this.Offices?.List != null &&
+                this.Offices.List.Any(o => o.Id == defaultOfficeId && !o.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, o.Id)))
+            {
+                this._officeId = defaultOfficeId;
+                this._selectedOfficeIds = new List<object> { defaultOfficeId };
+            }
+            else
+            {
+                this._selectedOfficeIds = null;
+                this._officeId = null;
+            }
+
             this._selectedOffice = null;
             this.RaisePropertyChanged(nameof(SelectedOfficeIds));
             this.RaisePropertyChanged(nameof(OfficeId));

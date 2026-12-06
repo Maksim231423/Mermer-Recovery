@@ -502,7 +502,7 @@ public static class StockTransfersEndpoints
                 {
                     var groups = await db.StockTransfers
                         .AsNoTracking()
-                        .Where(x => !string.IsNullOrEmpty(x.GroupName) && !x.IsDisabled)
+                        .Where(x => !string.IsNullOrEmpty(x.GroupName))
                         .GroupBy(x => x.GroupName!)
                         .Select(g => new { Key = g.Key, Count = g.Count() })
                         .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
@@ -513,7 +513,7 @@ public static class StockTransfersEndpoints
                 {
                     var allTags = await db.StockTransfers
                         .AsNoTracking()
-                        .Where(x => x.Tags != null && x.Tags.Length > 0 && !x.IsDisabled)
+                        .Where(x => x.Tags != null && x.Tags.Length > 0)
                         .Select(x => x.Tags)
                         .ToListAsync(ct);
 
@@ -538,13 +538,13 @@ public static class StockTransfersEndpoints
                     var monthStart = new DateTimeOffset(new DateTime(todayUtc.Year, todayUtc.Month, 1, 0, 0, 0, DateTimeKind.Utc), TimeSpan.Zero);
                     var pastMonthStart = monthStart.AddMonths(-1);
 
-                    var countToday = await db.StockTransfers.CountAsync(r => !r.IsDisabled && r.Date >= todayStart && r.Date < tomorrowStart, ct);
-                    var countYesterday = await db.StockTransfers.CountAsync(r => !r.IsDisabled && r.Date >= yesterdayStart && r.Date < todayStart, ct);
-                    var countWeek = await db.StockTransfers.CountAsync(r => !r.IsDisabled && r.Date >= weekStart && r.Date < tomorrowStart, ct);
-                    var countPastWeek = await db.StockTransfers.CountAsync(r => !r.IsDisabled && r.Date >= pastWeekStart && r.Date < weekStart, ct);
-                    var countMonth = await db.StockTransfers.CountAsync(r => !r.IsDisabled && r.Date >= monthStart && r.Date < tomorrowStart, ct);
-                    var countPastMonth = await db.StockTransfers.CountAsync(r => !r.IsDisabled && r.Date >= pastMonthStart && r.Date < monthStart, ct);
-                    var countAll = await db.StockTransfers.CountAsync(r => !r.IsDisabled, ct);
+                    var countToday = await db.StockTransfers.CountAsync(r => r.Date >= todayStart && r.Date < tomorrowStart, ct);
+                    var countYesterday = await db.StockTransfers.CountAsync(r => r.Date >= yesterdayStart && r.Date < todayStart, ct);
+                    var countWeek = await db.StockTransfers.CountAsync(r => r.Date >= weekStart && r.Date < tomorrowStart, ct);
+                    var countPastWeek = await db.StockTransfers.CountAsync(r => r.Date >= pastWeekStart && r.Date < weekStart, ct);
+                    var countMonth = await db.StockTransfers.CountAsync(r => r.Date >= monthStart && r.Date < tomorrowStart, ct);
+                    var countPastMonth = await db.StockTransfers.CountAsync(r => r.Date >= pastMonthStart && r.Date < monthStart, ct);
+                    var countAll = await db.StockTransfers.CountAsync(ct);
 
                     result[field] = new Dictionary<string, int>
                     {

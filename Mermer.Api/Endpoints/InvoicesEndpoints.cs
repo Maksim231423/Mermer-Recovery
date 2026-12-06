@@ -112,19 +112,20 @@ public static class InvoicesEndpoints
                 }
                 else if (field.Equals("Date", StringComparison.OrdinalIgnoreCase))
                 {
-                    var today = DateTime.UtcNow.Date;
+                    // Локальный настенный день пользователя
+                    var today = DateTime.Today;
                     var todayStart = DateTime.SpecifyKind(today, DateTimeKind.Utc);
                     var tomorrowStart = todayStart.AddDays(1);
                     var yesterdayStart = todayStart.AddDays(-1);
 
-                    int diff = (7 + (today.DayOfWeek - DayOfWeek.Monday)) % 7;
-                    var weekStart = DateTime.SpecifyKind(today.AddDays(-1 * diff), DateTimeKind.Utc);
+                    int diff = (7 + ((int)today.DayOfWeek - (int)DayOfWeek.Monday)) % 7;
+                    var weekStart = DateTime.SpecifyKind(today.AddDays(-diff), DateTimeKind.Utc);
                     var pastWeekStart = weekStart.AddDays(-7);
 
                     var monthStart = DateTime.SpecifyKind(new DateTime(today.Year, today.Month, 1), DateTimeKind.Utc);
                     var pastMonthStart = monthStart.AddMonths(-1);
 
-                    var baseQuery = db.Invoices.AsNoTracking().Where(i => !i.IsDisabled);
+                    var baseQuery = db.Invoices.AsNoTracking();
 
                     var countToday = await baseQuery.CountAsync(i => i.Date >= todayStart && i.Date < tomorrowStart, ct);
                     var countYesterday = await baseQuery.CountAsync(i => i.Date >= yesterdayStart && i.Date < todayStart, ct);
@@ -198,7 +199,6 @@ public static class InvoicesEndpoints
 
             if (!string.IsNullOrEmpty(dateStr))
             {
-                // Отрезаем любые временные зоны
                 string cleanStr = dateStr;
                 int plusIdx = cleanStr.IndexOf('+');
                 if (plusIdx > 0) cleanStr = cleanStr.Substring(0, plusIdx);
@@ -208,13 +208,13 @@ public static class InvoicesEndpoints
 
                 if (DateTime.TryParse(cleanStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
                 {
-                    // Принудительно устанавливаем точные настенные часы как UTC
                     pgInvoice.Date = new DateTime(parsedDate.Year, parsedDate.Month, parsedDate.Day, parsedDate.Hour, parsedDate.Minute, parsedDate.Second, DateTimeKind.Utc);
                 }
             }
             else
             {
-                pgInvoice.Date = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+                // Локальные настенные часы вместо UTC
+                pgInvoice.Date = DateTime.SpecifyKind(DateTime.Now, DateTimeKind.Utc);
             }
 
             var defOffice = await db.Offices.AsNoTracking().FirstOrDefaultAsync(o => !o.IsDisabled, ct);
@@ -387,28 +387,45 @@ public static class InvoicesEndpoints
         DateTime dt;
         if (dto.HasValue)
         {
-            // .DateTime забирает настенные часы пользователя
-            dt = dto.Value.DateTime;
+            // Приводим к локальному настенному времени сервера/клиента,
+            // чтобы получить ту самую календарную дату, которую выбрал пользователь в фильтре
+            dt = dto.Value.ToLocalTime().DateTime;
         }
         else
         {
-            dt = fallback ?? (isTill ? DateTime.UtcNow.Date.AddDays(1) : DateTime.UtcNow.Date.AddMonths(-1));
+            dt = fallback ?? (isTill ? DateTime.Today.AddDays(1) : DateTime.Today.AddMonths(-1));
         }
 
         if (dt == DateTime.MinValue || dt.Year <= 2000) return DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
         if (dt == DateTime.MaxValue || dt.Year >= 2099) return DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc);
 
-        if (isTill && dt.TimeOfDay == TimeSpan.Zero)
+        if (isTill)
         {
-            if (fromDt.HasValue && dt.Date > fromDt.Value.DateTime.Date)
+            DateTime fromDate = fromDt.HasValue ? fromDt.Value.ToLocalTime().DateTime.Date : DateTime.MinValue;
+
+            // Если время 00:00:00 — закрываем диапазон концом дня
+            if (dt.TimeOfDay == TimeSpan.Zero)
             {
-                dt = dt.AddTicks(-1);
-            }
-            else
-            {
-                dt = dt.Date.AddDays(1).AddTicks(-1);
+                // Если клиент передал till как начало следующего дня (from = 1-е 00:00, till = 2-е 00:00)
+                if (fromDt.HasValue && dt.Date > fromDate)
+                {
+                    dt = dt.AddTicks(-1);
+                }
+                else
+                {
+                    // Если клиент передал till как тот же день (from = 1-е 00:00, till = 1-е 00:00)
+                    dt = dt.Date.AddDays(1).AddTicks(-1);
+                }
             }
         }
+        else
+        {
+            if (dt.TimeOfDay == TimeSpan.Zero)
+            {
+                dt = dt.Date;
+            }
+        }
+
         return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
     }
 

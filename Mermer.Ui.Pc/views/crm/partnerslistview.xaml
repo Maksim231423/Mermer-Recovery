@@ -25,12 +25,26 @@
       <menu:CommonClose/>
     </dxwui:AppBar>
     <Grid>
-      <ctrl:StyledGridControl x:Name="GridControl" ShowLoadingPanel="false"
-                              PrintButton="{Binding ElementName=PrintButton, Mode=OneWay}"
-                              FilterButton="{Binding ElementName=FilterButton, Mode=OneWay}"
-                              SearchControl="{Binding ElementName=SearchControl, Mode=OneWay}"
-                              IsEnabled="{Binding IsBusy, Converter={dxmvvm:BooleanNegationConverter}}">
+            <ctrl:StyledGridControl x:Name="GridControl" ShowLoadingPanel="false"
+                        PrintButton="{Binding ElementName=PrintButton, Mode=OneWay}"
+                        FilterButton="{Binding ElementName=FilterButton, Mode=OneWay}"
+                        SearchControl="{Binding ElementName=SearchControl, Mode=OneWay}"
+                        IsEnabled="{Binding IsBusy, Converter={dxmvvm:BooleanNegationConverter}}">
+
+                <!-- Добавляем правила раскраски и зачеркивания строк -->
+                <ctrl:StyledGridControl.View>
+                    <dxg:TableView AutoWidth="True" ShowGroupPanel="True" AllowEditing="False">
+                        <dxg:TableView.FormatConditions>
+                            <dxg:FormatCondition FieldName="IsDisabled" Expression="[IsDisabled]=True" ApplyToRow="True" PredefinedFormatName="LightRedFillWithDarkRedText"/>
+                            <dxg:FormatCondition FieldName="IsDisabled" Expression="[IsDisabled]=True" ApplyToRow="True" PredefinedFormatName="StrikethroughText"/>
+                        </dxg:TableView.FormatConditions>
+                    </dxg:TableView>
+                </ctrl:StyledGridControl.View>
+
                 <dxg:GridControl.Columns>
+                    <!-- Добавляем скрытую колонку IsDisabled, чтобы FormatCondition видел её значение -->
+                    <dxg:GridColumn FieldName="IsDisabled" Visible="False" Header="{Localize Deleted}"/>
+
                     <dxg:GridColumn FieldName="Code" SortOrder="Ascending" Header="{Localize Code}"/>
                     <dxg:GridColumn FieldName="Name" SortOrder="Ascending" Width="500" Header="{Localize Name}"/>
                     <dxg:GridColumn FieldName="Phone" Header="{Localize Phone}"/>
@@ -41,9 +55,9 @@
                         <dxg:GridColumn.CellTemplate>
                             <DataTemplate>
                                 <TextBlock Text="{Binding RowData.Row.Tags, Converter={cnv:TokenConverter}}"
-                           VerticalAlignment="Center"
-                           Margin="4,0"
-                           TextTrimming="CharacterEllipsis"/>
+                               VerticalAlignment="Center"
+                               Margin="4,0"
+                               TextTrimming="CharacterEllipsis"/>
                             </DataTemplate>
                         </dxg:GridColumn.CellTemplate>
                     </dxg:GridColumn>
@@ -52,7 +66,7 @@
                     <dxg:GridColumn FieldName="Group" GroupIndex="0" Header="{Localize Group}"/>
                 </dxg:GridControl.Columns>
             </ctrl:StyledGridControl>
-      <Grid Visibility="{Binding IsBusy, Converter={dxmvvm:BooleanToVisibilityConverter}}">
+            <Grid Visibility="{Binding IsBusy, Converter={dxmvvm:BooleanToVisibilityConverter}}">
         <dx:WaitIndicator DeferedVisibility="{Binding IsBusy}"/>
       </Grid>
     </Grid>

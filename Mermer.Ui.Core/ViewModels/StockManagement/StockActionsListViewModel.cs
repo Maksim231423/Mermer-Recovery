@@ -20,6 +20,7 @@ using Mermer.StockManagement.Models;
 using Mermer.StockManagement.Services;
 using Mermer.Ui.Core.Helpers;
 using Mermer.Ui.Core.ViewModels.Common;
+using Mermer.Ui.Core.ViewModels.Warehousing;
 using Mermer.Warehousing.Models;
 using MvvmCross.Core.Navigation;
 using MvvmCross.Core.ViewModels;
@@ -330,8 +331,22 @@ public class StockActionsListViewModel :
             }
             else
             {
-                this._selectedWarehouseIds = null;
-                this._warehouseId = null;
+                var appSettings = this._configurator.GetConfig<AppSettings>();
+                string defaultWhId = appSettings?.DefaultWarehouseId;
+
+                if (!string.IsNullOrEmpty(defaultWhId) &&
+                    this.Warehouses?.List != null &&
+                    this.Warehouses.List.Any(w => w.Id == defaultWhId && !w.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, w.Id)))
+                {
+                    this._warehouseId = defaultWhId;
+                    this._selectedWarehouseIds = new List<object> { defaultWhId };
+                }
+                else
+                {
+                    this._selectedWarehouseIds = null;
+                    this._warehouseId = null;
+                }
+
                 this._selectedWarehouse = null;
             }
 
@@ -351,14 +366,17 @@ public class StockActionsListViewModel :
     private void ApplyCustomCurrencyRate()
     {
         if (this.List == null) return;
-        this.ApplyCustomCurrencyRate(this.List);
-        this.RaisePropertyChanged(() => this.List);
+
+        // 1. Обязательно ПРИСВАИВАЕМ пересчитанную коллекцию обратно в this.List,
+        // чтобы PLinqInstantFeedbackDataSource увидел новую ссылку и перерисовал грид
+        this.List = this.ApplyCustomCurrencyRate(this.List).ToList();
     }
 
     private IEnumerable<StockActionWithData> ApplyCustomCurrencyRate(IEnumerable<StockActionWithData> list)
     {
         if (list == null) return Enumerable.Empty<StockActionWithData>();
 
+        // Если валюта не выбрана — сбрасываем в 0
         if (string.IsNullOrEmpty(this._currencyId))
         {
             var emptyCurList = list.ToList();
@@ -369,14 +387,45 @@ public class StockActionsListViewModel :
             return emptyCurList;
         }
 
-        Currency currency = this.Currencies?.List?.FirstOrDefault(x => x.Id == this._currencyId);
+        // Поиск валюты без учета регистра GUID
+        Currency currency = this.Currencies?.List?
+            .FirstOrDefault(x => string.Equals(x.Id, this._currencyId, StringComparison.OrdinalIgnoreCase));
+
+        // Если в справочнике Currencies курсы не подтянулись — пробуем достать из репозитория
+        if (currency == null || currency.Rates == null || !currency.Rates.Any())
+        {
+            try
+            {
+                if (Mvx.CanResolve<IRepository<Currency>>())
+                {
+                    var repo = Mvx.Resolve<IRepository<Currency>>();
+                    var freshList = repo.GetAsync().GetAwaiter().GetResult();
+                    var freshCur = freshList?.FirstOrDefault(x => string.Equals(x.Id, this._currencyId, StringComparison.OrdinalIgnoreCase));
+                    if (freshCur != null) currency = freshCur;
+                }
+            }
+            catch { }
+        }
 
         decimal rate = 1m;
         if (currency != null && !currency.IsDefault)
         {
-            CurrencyRate rateInfo = currency.GetRate();
+            CurrencyRate rateInfo = null;
+            try
+            {
+                rateInfo = currency.GetRate();
+            }
+            catch { }
+
+            // Железный fallback: если GetRate() вернул null из-за несовпадения дат — берем последний курс
+            if (rateInfo == null && currency.Rates != null && currency.Rates.Any())
+            {
+                rateInfo = currency.Rates.OrderByDescending(r => r.ValidFrom).FirstOrDefault();
+            }
+
             if (rateInfo != null && rateInfo.Multiplier != 0m)
             {
+                // GrandTotal (USD) -> GrandTotalInCustomCurrency (TMT)
                 rate = rateInfo.Divider / rateInfo.Multiplier;
             }
         }
@@ -386,6 +435,7 @@ public class StockActionsListViewModel :
         {
             item.GrandTotalInCustomCurrency = Math.Round(item.GrandTotal * rate, 2, MidpointRounding.AwayFromZero);
         }
+
         return materialized;
     }
 
@@ -522,30 +572,35 @@ public class StockActionsListViewModel :
     }
   }
 
-  private Task OnSelectOrViewDetailsAsync()
-  {
-    switch (this.SelectedItem.TransactionType)
+    private Task OnSelectOrViewDetailsAsync()
     {
-      case "Purchase":
-      case "PurchaseReturn":
-      case "Sales":
-      case "SalesReturn":
-        return this.NavigationService.Navigate<DetailsViewModel<Invoice>, string>(this.SelectedItem.TransactionId);
-      case "RevisionDeficit":
-      case "RevisionExceed":
-      case "StockOpening":
-      case "StockSpoilage":
-      case "StockUsage":
-        return this.NavigationService.Navigate<DetailsViewModel<StockSlip>, string>(this.SelectedItem.TransactionId);
-      case "StockTransferDestination":
-      case "StockTransferSource":
-        return this.NavigationService.Navigate<DetailsViewModel<StockTransfer>, string>(this.SelectedItem.TransactionId);
-      default:
-        return Task.CompletedTask;
-    }
-  }
+        if (this.SelectedItem == null) return Task.CompletedTask;
 
-  public override void Dispose()
+        // Запоминаем ID товара, на который кликнул пользователь в реестре движений
+        StockSlipDetailsViewModel.TargetStockIdToSelect = this.SelectedItem.ActionStockId;
+
+        switch (this.SelectedItem.TransactionType)
+        {
+            case "Purchase":
+            case "PurchaseReturn":
+            case "Sales":
+            case "SalesReturn":
+                return this.NavigationService.Navigate<DetailsViewModel<Invoice>, string>(this.SelectedItem.TransactionId);
+            case "RevisionDeficit":
+            case "RevisionExceed":
+            case "StockOpening":
+            case "StockSpoilage":
+            case "StockUsage":
+                return this.NavigationService.Navigate<DetailsViewModel<StockSlip>, string>(this.SelectedItem.TransactionId);
+            case "StockTransferDestination":
+            case "StockTransferSource":
+                return this.NavigationService.Navigate<DetailsViewModel<StockTransfer>, string>(this.SelectedItem.TransactionId);
+            default:
+                return Task.CompletedTask;
+        }
+    }
+
+    public override void Dispose()
   {
     base.Dispose();
     this._messageToken?.Dispose();

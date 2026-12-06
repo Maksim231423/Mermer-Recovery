@@ -7,7 +7,7 @@
                    UseLayoutRounding="true" dx:ThemeManager.ThemeName="Office2016Black"
                    TabbedWindowMode="Compact" ShowTitle="false" ShowIcon="false" WindowStartupLocation="CenterScreen"
                    WindowState="Maximized" Padding="0" BorderThickness="0"
-                   Icon="pack://application:,,,/Mermer.Ui.Pc;component/Resources/binyat_icon_003_d85_icon.ico">
+                   Icon="pack://application:,,,/Mermer.Ui.Pc;component/Resources/Background.ico">
 
     <ContentControl x:Name="ViewsRoot" 
                 Margin="-10,-8,-8,-8" 

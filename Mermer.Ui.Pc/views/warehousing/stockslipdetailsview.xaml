@@ -82,8 +82,10 @@
                                   ItemsSource="{Binding Currencies.List}"/>
                             </dxlc:LayoutItem>
                         </dxlc:LayoutGroup>
-                        <dxg:GridControl AllowLiveDataShaping="True" ItemsSource="{Binding Details.Lines}"
-                             SelectedItem="{Binding SelectedLine}">
+                        <dxg:GridControl x:Name="LinesGrid"
+                                 AllowLiveDataShaping="False"
+                                 ItemsSource="{Binding Details.Lines}"
+                                 SelectedItem="{Binding SelectedLine}">     
                             <dxmvvm:Interaction.Behaviors>
                                 <dxmvvm:EventToCommand PassEventArgsToCommand="True" EventName="MouseDoubleClick"
                                        Command="{Binding SelectedLineEditCommand}"/>

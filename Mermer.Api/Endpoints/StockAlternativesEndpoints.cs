@@ -34,7 +34,6 @@ public static class StockAlternativesEndpoints
 
             var list = await db.StockAlternatives
                 .AsNoTracking()
-                .Where(a => !a.IsDisabled)
                 .OrderBy(a => a.Name)
                 .Skip(skip)
                 .Take(take)

@@ -85,10 +85,8 @@
                 <dxwui:HamburgerSubMenuNavigationButton Style="{StaticResource Group}" Content="{Localize Slips}"/>
                 <dxwui:HamburgerSubMenuNavigationButton Content="{Localize Invoices}" Command="{Binding ShowInvoicesCommand}"/>
                 <dxwui:HamburgerSubMenuNavigationButton Content="{Localize Bills}" Command="{Binding ShowBillsCommand}"/>
-                <dxwui:HamburgerSubMenuNavigationButton Style="{StaticResource Group}" Content="{Localize Reports}"
-                                                        Visibility="{Binding AllowReporting, Converter={dx:BooleanToVisibilityConverter}}"/>
-                <dxwui:HamburgerSubMenuNavigationButton Content="{Localize 'Sales Payment Info'}" Command="{Binding ShowInvoicePaymentDataCommand}"
-                                                        Visibility="{Binding AllowReporting, Converter={dx:BooleanToVisibilityConverter}}"/>
+                <dxwui:HamburgerSubMenuNavigationButton Style="{StaticResource Group}" Content="{Localize Reports}"/>
+                <dxwui:HamburgerSubMenuNavigationButton Content="{Localize 'Overdue Invoices / Payment Info'}" Command="{Binding ShowInvoicePaymentDataCommand}"/>
 
                 <dxwui:HamburgerSubMenuNavigationButton Style="{StaticResource Group}" Content="{Localize Sales}"/>
                 <dxwui:HamburgerSubMenuNavigationButton Content="{Localize 'New Sales Invoice'}" Command="{Binding ShowNewInvoiceCommand}" CommandParameter="Sales"/>

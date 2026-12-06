@@ -30,7 +30,7 @@
       <dxlc:LayoutGroup Orientation="Horizontal" Margin="10, 10, 10, 0">
         <dxlc:LayoutItem HorizontalAlignment="Left" Width="300" Label="{Localize Warehouse}">
           <dxe:ComboBoxEdit ShowCustomItems="True" DisplayMember="Name" ValueMember="Id"
-                            EditValue="{Binding SelectedWarehouseIds, UpdateSourceTrigger=PropertyChanged}"
+                            EditValue="{Binding SelectedWarehouseIds, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"
                             ItemsSource="{Binding Warehouses.List}">
             <dxe:BaseEdit.StyleSettings>
               <dxe:CheckedComboBoxStyleSettings/>

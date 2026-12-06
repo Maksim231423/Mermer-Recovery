@@ -152,7 +152,6 @@ public class InvoiceDetailsViewModel :
     //// <summary>
     /// Алиас для XAML и проверок (базовая логика вычисляется в TransactionDetailsViewModel через ITransactionAuthorizer)
     /// </summary>
-    public bool CanEditDate => CanChangeDate;
 
     public void Prepare(InvoiceType parameter) => _newInvoiceType = parameter;
 
@@ -343,7 +342,7 @@ public class InvoiceDetailsViewModel :
             RaisePropertyChanged(() => PartnerBalanceResult);
             RaisePropertyChanged(() => CanCreateAggregatedStockOrder);
             RaisePropertyChanged(() => CanShowNewPrices);
-            RaisePropertyChanged(() => CanEditDate);
+            RaisePropertyChanged(() => CanChangeDate);
 
             StockSearcher.PriceGroup = Details.StockPriceGroup;
             StockSearcher.ShowLastPurchasePrice = AppSettings.ShowLastPurchasePriceOnSearch;
@@ -514,71 +513,74 @@ public class InvoiceDetailsViewModel :
     {
         try
         {
-            // === 1. ПРОВЕРКА ОБЯЗАТЕЛЬНЫХ ПОЛЕЙ И ПРАВ НА ОБЪЕКТЫ (OPERATE) ===
-            if (string.IsNullOrWhiteSpace(Details.OfficeId) || Details.OfficeId == Guid.Empty.ToString())
+            // 0. Возврат валюты из калькулятора в базовую валюту накладной
+            var baseDocCurrencyId = Details.DocumentCurrencyId;
+            if (!string.IsNullOrEmpty(baseDocCurrencyId) && Details.DisplayCurrencyId != baseDocCurrencyId)
             {
-                throw new Exception("Office is not selected! Please select an office.");
+                Details.DisplayCurrencyId = baseDocCurrencyId;
+                Details.UpdateCurrencyConvertion();
             }
+
+            // 1. Проверка обязательных полей и прав Operate
+            if (string.IsNullOrWhiteSpace(Details.OfficeId) || Details.OfficeId == Guid.Empty.ToString())
+                throw new Exception("Office is not selected! Please select an office.");
 
             if (!AccountSecurityHelper.CanOperate(LoginService, Details.OfficeId))
-            {
                 throw new Exception("Access Denied: You do not have permission to operate with the selected office.");
-            }
 
             if (string.IsNullOrWhiteSpace(Details.WarehouseId) || Details.WarehouseId == Guid.Empty.ToString())
-            {
                 throw new Exception("Warehouse is not selected! Please select a warehouse.");
-            }
 
             if (!AccountSecurityHelper.CanOperate(LoginService, Details.WarehouseId))
-            {
                 throw new Exception("Access Denied: You do not have permission to operate with the selected warehouse.");
-            }
 
             if (string.IsNullOrWhiteSpace(Details.DepositoryId) || Details.DepositoryId == Guid.Empty.ToString())
-            {
                 throw new Exception("Depository/Account is not selected! Please select a depository.");
-            }
 
             if (!AccountSecurityHelper.CanOperate(LoginService, Details.DepositoryId))
-            {
                 throw new Exception("Access Denied: You do not have permission to operate with the selected depository.");
-            }
 
-            // === 2. ПРОВЕРКА КЛИЕНТА ПРИ ПРОДАЖЕ В ДОЛГ ===
-            if (string.IsNullOrWhiteSpace(Details.PartnerId) || Details.PartnerId == Guid.Empty.ToString())
+            // 2. Валидация оплаты и продажи в долг (строго по доменной модели)
+            if (Details.IsPayed)
             {
-                Details.PartnerId = null;
-
-                if (Details.DebitCreditLeftAmount || Details.DisplayLeftTotal > 0)
+                // Чек оплачен полностью: продажа за наличные/карту закрыта.
+                // Если клиент не был выбран, очищаем поля долга, чтобы исключить артефакты в БД.
+                if (string.IsNullOrWhiteSpace(Details.PartnerId) || Details.PartnerId == Guid.Empty.ToString())
                 {
-                    throw new Exception("Cannot sell on credit without a selected customer! Please specify the customer or pay the full amount.");
+                    Details.PartnerId = null;
+                    Details.DebitCreditLeftAmount = false;
+                }
+            }
+            else
+            {
+                // Чек оплачен НЕ полностью:
+                // А. Если кассир не нажал флаг "Записать остаток в долг", продажу завершать нельзя
+                if (!Details.DebitCreditLeftAmount)
+                {
+                    throw new Exception("Payment has not been fully received! Please enter the payment amount or check the 'Debit/Credit Left Amount' box.");
+                }
+
+                // Б. Если остаток идёт в долг, контрагент обязателен
+                if (string.IsNullOrWhiteSpace(Details.PartnerId) || Details.PartnerId == Guid.Empty.ToString())
+                {
+                    throw new Exception("Cannot sell on credit without a selected customer!");
                 }
             }
 
-            // === 3. ПРОВЕРКА ПОЛНОТЫ ОПЛАТЫ ЧЕКА ===
-            if (Details.DisplayLeftTotal > 0 && !Details.DebitCreditLeftAmount)
+            // 3. Проверка кредитного лимита партнёра (если оформлен долг)
+            if (!string.IsNullOrEmpty(Details.PartnerId) && Details.IsDebitCredit)
             {
-                throw new Exception("Payment has not been fully received! Please enter the payment amount or check the 'Debit/Credit Left Amount' box.");
-            }
-
-            // === 4. ПРОВЕРКА КРЕДИТНОГО ЛИМИТА ПАРТНЕРА ===
-            if (!string.IsNullOrEmpty(Details.PartnerId))
-            {
-                if (Details.IsDebitCredit)
+                Partner partner = Partners.List?.SingleOrDefault(x => x.Id == Details.PartnerId);
+                if (partner != null && partner.CreditLimit.HasValue)
                 {
-                    Partner partner = Partners.List.SingleOrDefault(x => x.Id == Details.PartnerId);
-                    if (partner != null && partner.CreditLimit.HasValue)
+                    decimal credit = PartnerBalanceResult?.Credit ?? 0M;
+                    if (partner.CreditLimit.Value < credit)
                     {
-                        decimal credit = PartnerBalanceResult?.Credit ?? 0M;
-                        if (partner.CreditLimit.Value < credit)
-                        {
-                            string caption = this["Partner credit limit reached"];
-                            string message = this[$"{{0}} partner has a credit limit at: {{1:#,##0.00}}{Environment.NewLine}Are you sure you want to continue?", partner.Fullname, partner.CreditLimit.Value];
+                        string caption = this["Partner credit limit reached"];
+                        string message = this[$"{{0}} partner has a credit limit at: {{1:#,##0.00}}{Environment.NewLine}Are you sure you want to continue?", partner.Fullname, partner.CreditLimit.Value];
 
-                            if (!UserInteractionService.ShowMessage(caption, message, UserInteractionType.YesNo).GetValueOrDefault())
-                                return false;
-                        }
+                        if (!UserInteractionService.ShowMessage(caption, message, UserInteractionType.YesNo).GetValueOrDefault())
+                            return false;
                     }
                 }
             }
@@ -589,10 +591,9 @@ public class InvoiceDetailsViewModel :
             return false;
         }
 
-        // Вызов базового сохранения (валидация валюты и отправка в API)
-        if (!await base.OnSaveAsync()) return false;
+        if (!await base.OnSaveAsync())
+            return false;
 
-        // Печать чека с балансом после успешного сохранения
         decimal balance = PartnerBalanceToDate?.Balance ?? 0M;
         await _printingService.PrintInvoice(Details, balance);
         return true;
@@ -620,12 +621,14 @@ public class InvoiceDetailsViewModel :
     {
         try
         {
+            var docCurId = Details.DocumentCurrencyId;
+
             var parameters = new IpdParams
             {
-                SubTotal = Details.DisplayTotal,
-                DiscountsTotal = Details.DisplayDiscountsTotal,
-                PaymentsTotal = Details.DisplayPaymentsTotal,
-                ChangesTotal = Details.DisplayChangesTotal,
+                SubTotal = Details.DocumentTotal,
+                DiscountsTotal = Details.DocumentDiscountsTotal,
+                PaymentsTotal = Details.DocumentPaymentsTotal,
+                ChangesTotal = Details.DocumentChangesTotal,
                 CanDebitCredit = Details.CanDebitCredit,
                 DebitCreditLeftAmount = Details.DebitCreditLeftAmount
             };
@@ -633,12 +636,11 @@ public class InvoiceDetailsViewModel :
             var result = await NavigationService.Navigate<InvoicePaymentDialogViewModel, IpdParams, IpdParams>(parameters);
             if (result == null) return;
 
-            if (Details.DisplayDiscountsTotal != result.DiscountsTotal)
+            if (Details.DocumentDiscountsTotal != result.DiscountsTotal)
             {
                 Details.Discounts.Clear();
                 if (result.DiscountsTotal > 0M)
                 {
-                    // Записываем сумму напрямую без деления на курс
                     Details.Discounts.Add(new InvoiceDiscount
                     {
                         Amount = result.DiscountsTotal,
@@ -647,21 +649,22 @@ public class InvoiceDetailsViewModel :
                 }
             }
 
-            if (Details.DisplayPaymentsTotal != result.PaymentsTotal)
+            if (Details.DocumentPaymentsTotal != result.PaymentsTotal)
             {
                 Details.Payments.Clear();
                 if (result.PaymentsTotal > 0M)
                 {
-                    Details.Payments.Add(new InvoicePayment { Amount = result.PaymentsTotal, CurrencyId = Details.DisplayCurrencyId });
+                    // Валюта платежа ВСЕГДА привязана к валюте документа (YUAN), а не калькулятора (USD)
+                    Details.Payments.Add(new InvoicePayment { Amount = result.PaymentsTotal, CurrencyId = docCurId });
                 }
             }
 
-            if (Details.DisplayChangesTotal != result.ChangesTotal)
+            if (Details.DocumentChangesTotal != result.ChangesTotal)
             {
                 Details.Changes.Clear();
                 if (result.ChangesTotal > 0M)
                 {
-                    Details.Changes.Add(new InvoicePayment { Amount = result.ChangesTotal, CurrencyId = Details.DisplayCurrencyId });
+                    Details.Changes.Add(new InvoicePayment { Amount = result.ChangesTotal, CurrencyId = docCurId });
                 }
             }
 

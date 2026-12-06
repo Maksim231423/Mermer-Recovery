@@ -23,7 +23,6 @@ public static class WarehouseEndpoints
         {
             var warehouses = await db.Warehouses
                 .AsNoTracking()
-                .Where(w => !w.IsDisabled)
                 .Select(w => w.Tags)
                 .ToListAsync(ct);
 

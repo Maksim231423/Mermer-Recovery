@@ -1,17 +1,18 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Globalization;
-using System.IO;
-using System.Linq;
-using System.Text.Json;
-using System.Threading;
-using System.Threading.Tasks;
+﻿using Mermer.Data.Postgres;
+using Mermer.Data.Postgres.Entities;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
-using Mermer.Data.Postgres;
-using Mermer.Data.Postgres.Entities;
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using System.Runtime.ConstrainedExecution;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
 
 namespace Mermer.Api.Endpoints;
 
@@ -29,6 +30,7 @@ public static class StockSlipsEndpoints
                 var defCur = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault, ct)
                              ?? await db.Currencies.AsNoTracking().FirstOrDefaultAsync(ct);
                 var defCurId = defCur?.Id.ToString() ?? "00000000-0000-0000-0000-000000000001";
+                
 
                 object[] convertions;
                 try
@@ -99,6 +101,7 @@ public static class StockSlipsEndpoints
                         l.StockSlipId,
                         l.StockId,
                         l.UnitId,
+                        l.CurrencyId,
                         l.Quantity,
                         l.Price,
                         l.ActionTotal,
@@ -134,7 +137,7 @@ public static class StockSlipsEndpoints
                                 StockSlipId = s.Id.ToString(),
                                 StockId = sId,
                                 UnitId = uId,
-                                CurrencyId = defCurId,
+                                CurrencyId = l.CurrencyId?.ToString() ?? defCurId,
                                 Quantity = l.Quantity > 0m ? l.Quantity : 1m,
                                 ActionQuantity = l.Quantity > 0m ? l.Quantity : 1m,
                                 Price = l.Price > 0m ? l.Price : lineTotal,
@@ -231,72 +234,212 @@ public static class StockSlipsEndpoints
         // --- ПОЛУЧЕНИЕ ПО ID ---
         group.MapGet("/slips/{id}", async (string id, MermerDbContext db, CancellationToken ct) =>
         {
-            if (!Guid.TryParse(id, out var guid)) return Results.NotFound();
-            var s = await db.StockSlips.Include(x => x.Lines).FirstOrDefaultAsync(x => x.Id == guid, ct);
-            if (s == null) return Results.NotFound();
-
-            var defCur = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault, ct)
-                         ?? await db.Currencies.AsNoTracking().FirstOrDefaultAsync(ct);
-            var defCurId = defCur?.Id.ToString() ?? string.Empty;
-            var convertions = await GetCurrencyConvertionsAsync(db, s.Date.UtcDateTime, ct);
-
-            var unitConvertions = s.Lines != null && s.Lines.Any()
-                ? s.Lines.Where(l => l.StockId.HasValue && l.UnitId.HasValue)
-                         .GroupBy(l => new { StockId = l.StockId!.Value, UnitId = l.UnitId!.Value })
-                         .Select(g => (object)new
-                         {
-                             StockId = g.Key.StockId.ToString(),
-                             UnitId = g.Key.UnitId.ToString(),
-                             Multiplier = 1m,
-                             Divider = 1m
-                         }).ToList()
-                : new List<object>();
-
-            decimal calculatedTotal = s.DisplayTotal;
-            if (calculatedTotal == 0m && s.Lines != null && s.Lines.Any())
+            try
             {
-                calculatedTotal = s.Lines.Sum(l => l.ActionTotal != 0m ? l.ActionTotal : (l.Quantity * l.Price));
-            }
+                if (!Guid.TryParse(id, out var guid)) return Results.NotFound();
 
-            return Results.Ok(new
-            {
-                Id = s.Id.ToString(),
-                Code = s.Code ?? string.Empty,
-                Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
-                SlipType = s.SlipType,
-                Type = s.SlipType,
-                WarehouseId = s.WarehouseId?.ToString(),
-                UserId = s.UserId?.ToString(),
-                UserName = "admin",
-                TransactionUserName = "admin",
-                IsCompleted = s.IsCompleted,
-                IsDisabled = false,
-                Group = s.GroupName ?? string.Empty,
-                Tags = s.Tags != null ? s.Tags.ToList() : new List<string>(),
-                Description = s.Description ?? string.Empty,
+                var s = await db.StockSlips
+                    .AsNoTracking()
+                    .Include(x => x.Lines)
+                    .FirstOrDefaultAsync(x => x.Id == guid, ct);
 
-                Total = calculatedTotal,
-                DisplayTotal = calculatedTotal,
-                ActionTotal = calculatedTotal,
+                if (s == null) return Results.NotFound();
 
-                DisplayCurrencyId = defCurId,
-                CurrencyConvertions = convertions,
-                StockUnitConvertions = unitConvertions,
+                // 1. Ищем базовую валюту системы
+                var baseCur = await db.Currencies.AsNoTracking()
+                                  .Where(c => !c.IsDisabled && c.Name.Contains("TMT"))
+                                  .OrderBy(c => c.Id)
+                                  .FirstOrDefaultAsync(ct)
+                              ?? await db.Currencies.AsNoTracking()
+                                  .Where(c => c.IsDefault && !c.IsDisabled)
+                                  .OrderBy(c => c.Id)
+                                  .FirstOrDefaultAsync(ct)
+                              ?? await db.Currencies.AsNoTracking()
+                                  .Where(c => !c.IsDisabled)
+                                  .OrderBy(c => c.Id)
+                                  .FirstOrDefaultAsync(ct);
 
-                Lines = s.Lines != null ? s.Lines.Select(l => (object)new
+                var baseCurId = baseCur?.Id.ToString() ?? "00000000-0000-0000-0000-000000000001";
+
+                // 2. Безопасное получение курсов
+                object[] convertions;
+                try
                 {
-                    Id = l.Id.ToString(),
-                    StockSlipId = s.Id.ToString(),
-                    StockId = l.StockId?.ToString(),
-                    UnitId = l.UnitId?.ToString(),
-                    CurrencyId = defCurId,
-                    Quantity = l.Quantity,
-                    Price = l.Price,
-                    Total = l.ActionTotal != 0m ? l.ActionTotal : (l.Quantity * l.Price),
-                    ActionTotal = l.ActionTotal != 0m ? l.ActionTotal : (l.Quantity * l.Price),
-                    SortOrder = l.SortOrder
-                }).ToList() : new List<object>()
-            });
+                    DateTime docDate = s.Date != default ? s.Date.UtcDateTime : DateTime.UtcNow;
+                    convertions = await GetCurrencyConvertionsAsync(db, docDate, ct);
+                    if (convertions == null || convertions.Length == 0)
+                    {
+                        convertions = await GetCurrencyConvertionsAsync(db, DateTime.UtcNow, ct);
+                    }
+                }
+                catch
+                {
+                    convertions = new object[]
+                    {
+                        new { CurrencyId = baseCurId, Multiplier = 1m, Divider = 1m }
+                    };
+                }
+
+                // 3. Подгружаем справочники для товаров и единиц, присутствующих в строках
+                var rawLines = s.Lines?.OrderBy(l => l.SortOrder).ToList() ?? new List<StockSlipLineEntity>();
+                var requiredStockGuids = rawLines.Where(l => l.StockId.HasValue).Select(l => l.StockId!.Value).Distinct().ToList();
+                var requiredUnitGuids = rawLines.Where(l => l.UnitId.HasValue).Select(l => l.UnitId!.Value).Distinct().ToList();
+
+                var stocksDict = await db.Stocks.AsNoTracking()
+                    .Where(st => requiredStockGuids.Contains(st.Id))
+                    .ToDictionaryAsync(st => st.Id, st => new { st.Code, st.Name }, ct);
+
+                var unitsDict = await db.StockUnits.AsNoTracking()
+                    .Where(u => requiredUnitGuids.Contains(u.Id))
+                    .ToDictionaryAsync(u => u.Id, u => u.Name, ct);
+
+                // Дефолтные значения на случай пустых или битых связей
+                var defaultStock = await db.Stocks.AsNoTracking().OrderBy(x => x.Id).FirstOrDefaultAsync(x => !x.IsDisabled, ct);
+                var defaultStockId = defaultStock?.Id.ToString() ?? Guid.Empty.ToString();
+
+                var defaultUnit = await db.StockUnits.AsNoTracking().OrderBy(x => x.Id).FirstOrDefaultAsync(ct);
+                var defaultUnitId = defaultUnit?.Id.ToString() ?? Guid.Empty.ToString();
+                var defaultUnitName = defaultUnit?.Name ?? string.Empty;
+
+                var unitConvertionsDict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+                var linesList = new List<object>(rawLines.Count);
+
+                if (rawLines.Any())
+                {
+                    foreach (var l in rawLines)
+                    {
+                        decimal qty = l.Quantity > 0m ? l.Quantity : 1m;
+                        decimal actTotal = l.ActionTotal > 0m
+                            ? l.ActionTotal
+                            : (l.Price > 0m ? (qty * l.Price) : (s.DisplayTotal > 0m && rawLines.Count == 1 ? s.DisplayTotal : 0m));
+
+                        decimal price = l.Price > 0m
+                            ? l.Price
+                            : (actTotal > 0m ? Math.Round(actTotal / qty, 4) : 0m);
+
+                        Guid stockGuid = l.StockId ?? (Guid.TryParse(defaultStockId, out var dg) ? dg : Guid.Empty);
+                        string sId = stockGuid.ToString();
+
+                        stocksDict.TryGetValue(stockGuid, out var stockInfo);
+                        string stockCode = stockInfo?.Code ?? string.Empty;
+                        string stockName = stockInfo?.Name ?? string.Empty;
+
+                        Guid unitGuid = l.UnitId ?? (Guid.TryParse(defaultUnitId, out var du) ? du : Guid.Empty);
+                        string uId = unitGuid.ToString();
+
+                        string unitName = string.Empty;
+                        if (l.UnitId.HasValue && unitsDict.TryGetValue(unitGuid, out var resolvedUnitName))
+                        {
+                            unitName = resolvedUnitName;
+                        }
+                        else
+                        {
+                            unitName = defaultUnitName;
+                        }
+
+                        string cId = l.CurrencyId?.ToString() ?? s.DisplayCurrencyId?.ToString() ?? baseCurId;
+
+                        linesList.Add(new
+                        {
+                            Id = l.Id.ToString(),
+                            StockSlipId = s.Id.ToString(),
+                            StockId = sId,
+                            StockCode = stockCode,
+                            Code = stockCode,
+                            StockName = stockName,
+                            Name = stockName,
+                            UnitId = uId,
+                            UnitName = unitName,
+                            CurrencyId = cId,
+                            Quantity = qty,
+                            ActionQuantity = qty,
+                            Price = price,
+                            Total = actTotal,
+                            ActionTotal = actTotal,
+                            SortOrder = l.SortOrder
+                        });
+
+                        string convKey = $"{sId}_{uId}";
+                        if (!unitConvertionsDict.ContainsKey(convKey))
+                        {
+                            unitConvertionsDict[convKey] = new
+                            {
+                                StockId = sId,
+                                UnitId = uId,
+                                Multiplier = 1m,
+                                Divider = 1m
+                            };
+                        }
+                    }
+                }
+                else if (s.DisplayTotal > 0m)
+                {
+                    linesList.Add(new
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        StockSlipId = s.Id.ToString(),
+                        StockId = defaultStockId,
+                        StockCode = defaultStock?.Code ?? string.Empty,
+                        Code = defaultStock?.Code ?? string.Empty,
+                        StockName = defaultStock?.Name ?? "Начальный остаток",
+                        Name = defaultStock?.Name ?? "Начальный остаток",
+                        UnitId = defaultUnitId,
+                        UnitName = defaultUnitName,
+                        CurrencyId = s.DisplayCurrencyId?.ToString() ?? baseCurId,
+                        Quantity = 1m,
+                        ActionQuantity = 1m,
+                        Price = s.DisplayTotal,
+                        Total = s.DisplayTotal,
+                        ActionTotal = s.DisplayTotal,
+                        SortOrder = 0
+                    });
+
+                    string convKey = $"{defaultStockId}_{defaultUnitId}";
+                    unitConvertionsDict[convKey] = new
+                    {
+                        StockId = defaultStockId,
+                        UnitId = defaultUnitId,
+                        Multiplier = 1m,
+                        Divider = 1m
+                    };
+                }
+
+                decimal calculatedTotal = linesList.Any()
+                    ? (s.DisplayTotal > 0m ? s.DisplayTotal : rawLines.Sum(l => l.ActionTotal))
+                    : s.DisplayTotal;
+
+                return Results.Ok(new
+                {
+                    Id = s.Id.ToString(),
+                    Code = s.Code ?? string.Empty,
+                    Date = s.Date != default ? s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss") : DateTime.UtcNow.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    SlipType = s.SlipType,
+                    Type = s.SlipType,
+                    WarehouseId = s.WarehouseId?.ToString(),
+                    UserId = s.UserId?.ToString(),
+                    UserName = "admin",
+                    TransactionUserName = "admin",
+                    IsCompleted = s.IsCompleted,
+                    IsDisabled = false,
+                    Group = s.GroupName ?? string.Empty,
+                    Tags = s.Tags != null ? s.Tags.ToList() : new List<string>(),
+                    Description = s.Description ?? string.Empty,
+
+                    Total = calculatedTotal,
+                    DisplayTotal = calculatedTotal,
+                    ActionTotal = calculatedTotal,
+
+                    DisplayCurrencyId = s.DisplayCurrencyId?.ToString() ?? baseCurId,
+                    CurrencyConvertions = convertions,
+                    StockUnitConvertions = unitConvertionsDict.Values.ToList(),
+                    Lines = linesList
+                });
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[GET SLIP BY ID ERROR]: {ex}");
+                return Results.Problem(detail: ex.ToString(), statusCode: 500);
+            }
         });
 
         // --- СОХРАНЕНИЕ ---
@@ -311,6 +454,8 @@ public static class StockSlipsEndpoints
 
             string? idStr = GetStringProp(root, "id", "Id");
             Guid slipId = Guid.TryParse(idStr, out var parsedGuid) && parsedGuid != Guid.Empty ? parsedGuid : Guid.NewGuid();
+            string? dispCurStr = GetStringProp(root, "displayCurrencyId", "DisplayCurrencyId");
+            Guid? dispCurId = Guid.TryParse(dispCurStr, out var pDc) ? pDc : null;
 
             var existing = await db.StockSlips.Include(s => s.Lines).FirstOrDefaultAsync(p => p.Id == slipId);
 
@@ -367,6 +512,9 @@ public static class StockSlipsEndpoints
                     string? lineIdStr = GetStringProp(lJson, "id", "Id");
                     Guid lineGuid = Guid.TryParse(lineIdStr, out var lG) && lG != Guid.Empty ? lG : Guid.NewGuid();
 
+                    string? curIdStr = GetStringProp(lJson, "currencyId", "CurrencyId");
+                    Guid? currencyGuid = Guid.TryParse(curIdStr, out var cG) && cG != Guid.Empty ? cG : dispCurId;
+
                     string? stockIdStr = GetStringProp(lJson, "stockId", "StockId");
                     Guid? stockGuid = Guid.TryParse(stockIdStr, out var sG) ? sG : null;
 
@@ -381,6 +529,7 @@ public static class StockSlipsEndpoints
                         Id = lineGuid,
                         StockSlipId = slipId,
                         StockId = stockGuid,
+                        CurrencyId = currencyGuid,
                         UnitId = unitGuid,
                         Quantity = qty,
                         ActionQuantity = qty,
@@ -404,6 +553,7 @@ public static class StockSlipsEndpoints
                     Code = code,
                     SlipType = slipType,
                     Date = date,
+                    DisplayCurrencyId = dispCurId,
                     WarehouseId = wId,
                     Description = desc,
                     GroupName = groupName,
@@ -420,6 +570,7 @@ public static class StockSlipsEndpoints
                 existing.Code = code;
                 existing.SlipType = slipType;
                 existing.WarehouseId = wId;
+                existing.DisplayCurrencyId = dispCurId;
                 existing.Description = desc;
                 existing.GroupName = groupName;
                 existing.Tags = tagsList.ToArray();
@@ -449,11 +600,14 @@ public static class StockSlipsEndpoints
 
         group.MapDelete("/slips/{id}", async (string id, MermerDbContext db) =>
         {
-            var item = await db.StockSlips.FirstOrDefaultAsync(x => x.Id == Guid.Parse(id));
-            if (item != null)
+            if (Guid.TryParse(id, out var gId))
             {
-                db.StockSlips.Remove(item);
-                await db.SaveChangesAsync();
+                var item = await db.StockSlips.FirstOrDefaultAsync(x => x.Id == gId);
+                if (item != null)
+                {
+                    db.StockSlips.Remove(item);
+                    await db.SaveChangesAsync();
+                }
             }
             return Results.Ok();
         });
@@ -652,20 +806,29 @@ public static class StockSlipsEndpoints
 
     private static async Task<object[]> GetCurrencyConvertionsAsync(MermerDbContext db, DateTime docDate, CancellationToken ct)
     {
-        var currencies = await db.Currencies.AsNoTracking().Where(c => !c.IsDisabled).ToListAsync(ct);
-        var rates = await db.CurrencyRates
+        // 1. Загружаем активные валюты
+        var currencies = await db.Currencies
             .AsNoTracking()
-            .Where(r => r.ValidFrom <= docDate.Date)
+            .Where(c => !c.IsDisabled)
+            .ToListAsync(ct);
+
+        // 2. Загружаем все курсы, отсортированные от самых свежих к старым
+        var allRates = await db.CurrencyRates
+            .AsNoTracking()
             .OrderByDescending(r => r.ValidFrom)
             .ToListAsync(ct);
 
         var convertions = new List<object>();
 
+        // 3. Для каждой валюты подбираем курс
         foreach (var cur in currencies)
         {
-            var rate = rates.FirstOrDefault(r => r.CurrencyId == cur.Id);
-            decimal mult = rate?.Multiplier ?? 1m;
-            decimal div = rate?.Divider ?? 1m;
+            // Сначала ищем курс на дату документа или ранее; если его нет — берём самый свежий существующий курс
+            var matchedRate = allRates.FirstOrDefault(r => r.CurrencyId == cur.Id && r.ValidFrom <= docDate.Date)
+                              ?? allRates.FirstOrDefault(r => r.CurrencyId == cur.Id);
+
+            decimal mult = matchedRate?.Multiplier ?? 1m;
+            decimal div = matchedRate?.Divider ?? 1m;
             if (div == 0m) div = 1m;
             if (mult == 0m) mult = 1m;
 

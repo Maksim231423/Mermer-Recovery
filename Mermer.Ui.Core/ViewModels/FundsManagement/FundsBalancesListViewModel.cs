@@ -151,7 +151,21 @@ public class FundsBalancesListViewModel :
 
         if (!this._loaded)
         {
-            this._depositoryId = null;
+            // Считываем дефолтную кассу из настроек приложения
+            var appSettings = this._configurator.GetConfig<AppSettings>();
+            string defaultDepId = appSettings?.DefaultDepositoryId;
+
+            if (!string.IsNullOrEmpty(defaultDepId) &&
+                this.Depositories?.List != null &&
+                this.Depositories.List.Any(d => d.Id == defaultDepId && !d.IsDisabled && AccountSecurityHelper.CanRead(this._loginService, d.Id)))
+            {
+                this._depositoryId = defaultDepId;
+            }
+            else
+            {
+                this._depositoryId = null;
+            }
+
             this.RaisePropertyChanged(nameof(DepositoryId));
             this.RaisePropertyChanged(nameof(DepositoryIds));
             this._loaded = true;

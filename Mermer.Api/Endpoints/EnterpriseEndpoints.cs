@@ -31,7 +31,7 @@ public static class EnterpriseEndpoints
             if (_cachedOffices != null)
                 return Results.Json(_cachedOffices, jsonOptions);
 
-            var offices = await db.Offices.AsNoTracking().Where(o => !o.IsDisabled).ToListAsync(ct);
+            var offices = await db.Offices.AsNoTracking().OrderBy(o => o.Name).ToListAsync(ct);
             _cachedOffices = offices.Select(o => new { Id = o.Id.ToString(), Name = o.Name, IsDisabled = o.IsDisabled }).ToList();
 
             return Results.Json(_cachedOffices, jsonOptions);
@@ -45,10 +45,11 @@ public static class EnterpriseEndpoints
             if (_cachedWarehouses != null)
                 return Results.Json(_cachedWarehouses, jsonOptions);
 
-            var defaultOffice = await db.Offices.AsNoTracking().FirstOrDefaultAsync(o => !o.IsDisabled, ct);
+            var defaultOffice = await db.Offices.AsNoTracking().FirstOrDefaultAsync(o => !o.IsDisabled, ct)
+                    ?? await db.Offices.AsNoTracking().FirstOrDefaultAsync(ct);
             var defaultOfficeIdStr = defaultOffice?.Id.ToString();
 
-            var warehouses = await db.Warehouses.AsNoTracking().Where(w => !w.IsDisabled).ToListAsync(ct);
+            var warehouses = await db.Warehouses.AsNoTracking().OrderBy(w => w.Name).ToListAsync(ct);
 
             _cachedWarehouses = warehouses.Select(w => new
             {

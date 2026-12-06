@@ -36,7 +36,7 @@ public static class AggregatedStockOrdersEndpoints
 
             var query = db.AggregatedStockOrders
                 .AsNoTracking()
-                .Where(o => o.Date >= startDate && o.Date <= endDate && !o.IsDisabled);
+                .Where(o => o.Date >= startDate && o.Date <= endDate);
 
             if (Guid.TryParse(warehouseId, out var wG))
                 query = query.Where(o => o.WarehouseId == wG);
@@ -131,7 +131,7 @@ public static class AggregatedStockOrdersEndpoints
                 {
                     var groups = await db.AggregatedStockOrders
                         .AsNoTracking()
-                        .Where(x => !string.IsNullOrEmpty(x.GroupName) && !x.IsDisabled)
+                        .Where(x => !string.IsNullOrEmpty(x.GroupName))
                         .GroupBy(x => x.GroupName!)
                         .Select(g => new { Key = g.Key, Count = g.Count() })
                         .ToDictionaryAsync(x => x.Key, x => x.Count, ct);
@@ -142,7 +142,7 @@ public static class AggregatedStockOrdersEndpoints
                 {
                     var allTags = await db.AggregatedStockOrders
                         .AsNoTracking()
-                        .Where(x => x.Tags != null && x.Tags.Length > 0 && !x.IsDisabled)
+                        .Where(x => x.Tags != null && x.Tags.Length > 0)
                         .Select(x => x.Tags)
                         .ToListAsync(ct);
 
@@ -161,10 +161,10 @@ public static class AggregatedStockOrdersEndpoints
                     var weekStart = todayUtc.AddDays(-7);
                     var monthStart = new DateTimeOffset(new DateTime(today.Year, today.Month, 1), TimeSpan.Zero);
 
-                    var countToday = await db.AggregatedStockOrders.CountAsync(r => !r.IsDisabled && r.Date >= todayUtc, ct);
-                    var countWeek = await db.AggregatedStockOrders.CountAsync(r => !r.IsDisabled && r.Date >= weekStart, ct);
-                    var countMonth = await db.AggregatedStockOrders.CountAsync(r => !r.IsDisabled && r.Date >= monthStart, ct);
-                    var countAll = await db.AggregatedStockOrders.CountAsync(r => !r.IsDisabled, ct);
+                    var countToday = await db.AggregatedStockOrders.CountAsync(r => r.Date >= todayUtc, ct);
+                    var countWeek = await db.AggregatedStockOrders.CountAsync(r => r.Date >= weekStart, ct);
+                    var countMonth = await db.AggregatedStockOrders.CountAsync(r => r.Date >= monthStart, ct);
+                    var countAll = await db.AggregatedStockOrders.CountAsync(ct);
 
                     result[field] = new Dictionary<string, int>
                     {

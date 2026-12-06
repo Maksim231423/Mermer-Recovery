@@ -264,6 +264,19 @@ public class CommerceImportService
         var validWarehouses = (await _dbContext.Warehouses.Select(x => x.Id).ToListAsync()).ToHashSet();
         var validStocks = (await _dbContext.Stocks.Select(x => x.Id).ToListAsync()).ToHashSet();
         var validUnits = (await _dbContext.StockUnits.Select(x => x.Id).ToListAsync()).ToHashSet();
+        var validCurrencies = (await _dbContext.Currencies.Select(x => x.Id).ToListAsync()).ToHashSet();
+
+        // Карта: StockId -> его дефолтная единица измерения (для надежного fallback)
+        var stockDefaultUnits = await _dbContext.StockUnits.AsNoTracking()
+            .GroupBy(u => u.StockId)
+            .Select(g => new
+            {
+                StockId = g.Key,
+                UnitId = g.OrderByDescending(u => u.IsDefault).Select(u => u.Id).FirstOrDefault()
+            })
+            .ToDictionaryAsync(x => x.StockId, x => x.UnitId);
+
+        Guid? anyDefaultUnit = validUnits.Count > 0 ? validUnits.First() : null;
 
         var existingSlipIds = (await _dbContext.StockSlips.Select(x => x.Id).ToListAsync()).ToHashSet();
         var existingLineIds = (await _dbContext.StockSlipLines.Select(x => x.Id).ToListAsync()).ToHashSet();
@@ -312,6 +325,7 @@ public class CommerceImportService
 
             if (TryGetValidGuid(docBody, "userId", validUsers, out var uid)) slip.UserId = uid;
             if (TryGetValidGuid(docBody, "warehouseId", validWarehouses, out var wid)) slip.WarehouseId = wid;
+            if (TryGetValidGuid(docBody, "displayCurrencyId", validCurrencies, out var dcid)) slip.DisplayCurrencyId = dcid;
 
             if (TryGetSubList(root, docBody, "lines", out var linesArray))
             {
@@ -334,11 +348,42 @@ public class CommerceImportService
                     }
 
                     if (TryGetValidGuid(lObj, "stockId", validStocks, out var sId)) lineEntity.StockId = sId;
-                    if (TryGetValidGuid(lObj, "unitId", validUnits, out var uId)) lineEntity.UnitId = uId;
-                    if (TryGetDecimal(lObj, "quantity", out var q)) lineEntity.Quantity = q;
-                    if (TryGetDecimal(lObj, "actionQuantity", out var aq)) lineEntity.ActionQuantity = aq;
-                    if (TryGetDecimal(lObj, "price", out var p)) lineEntity.Price = p;
-                    if (TryGetDecimal(lObj, "actionTotal", out var at)) lineEntity.ActionTotal = at;
+
+                    // 1. Поиск UnitId с fallback на имя "unit", дефолтную единицу товара и общую единицу
+                    Guid? parsedUnit = null;
+                    if (TryGetValidGuid(lObj, "unitId", validUnits, out var uId)) parsedUnit = uId;
+                    else if (TryGetValidGuid(lObj, "unit", validUnits, out var uOldId)) parsedUnit = uOldId;
+
+                    if (!parsedUnit.HasValue && lineEntity.StockId.HasValue && stockDefaultUnits.TryGetValue(lineEntity.StockId.Value, out var defUId))
+                    {
+                        parsedUnit = defUId;
+                    }
+
+                    lineEntity.UnitId = parsedUnit ?? anyDefaultUnit;
+
+                    // 2. Валюта строки
+                    if (TryGetValidGuid(lObj, "currencyId", validCurrencies, out var cId)) lineEntity.CurrencyId = cId;
+                    else if (slip.DisplayCurrencyId.HasValue) lineEntity.CurrencyId = slip.DisplayCurrencyId;
+
+                    // 3. Количества и цены
+                    decimal q = TryGetDecimal(lObj, "quantity", out var qVal) ? qVal : 0m;
+                    decimal aq = TryGetDecimal(lObj, "actionQuantity", out var aqVal) ? aqVal : q;
+                    decimal p = TryGetDecimal(lObj, "price", out var pVal) ? pVal : 0m;
+                    decimal at = TryGetDecimal(lObj, "actionTotal", out var atVal) ? atVal : 0m;
+                    if (at == 0m && TryGetDecimal(lObj, "total", out var totVal)) at = totVal;
+
+                    if (at == 0m && p == 0m && slip.DisplayTotal > 0m)
+                    {
+                        at = slip.DisplayTotal;
+                    }
+
+                    if (p == 0m && at > 0m && q > 0m) p = Math.Round(at / q, 4);
+                    if (at == 0m && p > 0m && q > 0m) at = Math.Round(q * p, 2);
+
+                    lineEntity.Quantity = q;
+                    lineEntity.ActionQuantity = aq > 0m ? aq : q;
+                    lineEntity.Price = p;
+                    lineEntity.ActionTotal = at;
                 }
             }
         }
@@ -360,6 +405,18 @@ public class CommerceImportService
         var validStocks = (await _dbContext.Stocks.Select(x => x.Id).ToListAsync()).ToHashSet();
         var validUnits = (await _dbContext.StockUnits.Select(x => x.Id).ToListAsync()).ToHashSet();
         var validCurrencies = (await _dbContext.Currencies.Select(x => x.Id).ToListAsync()).ToHashSet();
+
+        // Карта: StockId -> его дефолтная единица измерения
+        var stockDefaultUnits = await _dbContext.StockUnits.AsNoTracking()
+            .GroupBy(u => u.StockId)
+            .Select(g => new
+            {
+                StockId = g.Key,
+                UnitId = g.OrderByDescending(u => u.IsDefault).Select(u => u.Id).FirstOrDefault()
+            })
+            .ToDictionaryAsync(x => x.StockId, x => x.UnitId);
+
+        Guid? anyDefaultUnit = validUnits.Count > 0 ? validUnits.First() : null;
 
         var existingTransferIds = (await _dbContext.StockTransfers.Select(x => x.Id).ToListAsync()).ToHashSet();
         var existingLineIds = (await _dbContext.StockTransferLines.Select(x => x.Id).ToListAsync()).ToHashSet();
@@ -432,17 +489,38 @@ public class CommerceImportService
                     }
 
                     if (TryGetValidGuid(lObj, "stockId", validStocks, out var sId)) lineEntity.StockId = sId;
-                    if (TryGetValidGuid(lObj, "unitId", validUnits, out var uId)) lineEntity.UnitId = uId;
-                    if (TryGetValidGuid(lObj, "receivedUnitId", validUnits, out var ruId)) lineEntity.ReceivedUnitId = ruId;
-                    else if (lineEntity.UnitId.HasValue) lineEntity.ReceivedUnitId = lineEntity.UnitId;
 
-                    if (TryGetDecimal(lObj, "quantity", out var q)) lineEntity.Quantity = q;
-                    if (TryGetDecimal(lObj, "receivedQuantity", out var rq)) lineEntity.ReceivedQuantity = rq;
-                    else if (lineEntity.Quantity > 0) lineEntity.ReceivedQuantity = lineEntity.Quantity;
+                    // UnitId с fallback
+                    Guid? parsedUnit = null;
+                    if (TryGetValidGuid(lObj, "unitId", validUnits, out var uId)) parsedUnit = uId;
+                    else if (TryGetValidGuid(lObj, "unit", validUnits, out var uOldId)) parsedUnit = uOldId;
 
-                    if (TryGetDecimal(lObj, "price", out var p)) lineEntity.Price = p;
-                    if (TryGetDecimal(lObj, "actionTotal", out var lat)) lineEntity.ActionTotal = lat;
-                    if (TryGetDecimal(lObj, "actionReceivedTotal", out var lart)) lineEntity.ActionReceivedTotal = lart;
+                    if (!parsedUnit.HasValue && lineEntity.StockId.HasValue && stockDefaultUnits.TryGetValue(lineEntity.StockId.Value, out var defUId))
+                    {
+                        parsedUnit = defUId;
+                    }
+                    lineEntity.UnitId = parsedUnit ?? anyDefaultUnit;
+
+                    // ReceivedUnitId с fallback
+                    Guid? parsedRecUnit = null;
+                    if (TryGetValidGuid(lObj, "receivedUnitId", validUnits, out var ruId)) parsedRecUnit = ruId;
+                    else if (TryGetValidGuid(lObj, "receivedUnit", validUnits, out var ruOldId)) parsedRecUnit = ruOldId;
+                    lineEntity.ReceivedUnitId = parsedRecUnit ?? lineEntity.UnitId;
+
+                    decimal q = TryGetDecimal(lObj, "quantity", out var qVal) ? qVal : 0m;
+                    decimal rq = TryGetDecimal(lObj, "receivedQuantity", out var rqVal) ? rqVal : q;
+                    decimal p = TryGetDecimal(lObj, "price", out var pVal) ? pVal : 0m;
+                    decimal lat = TryGetDecimal(lObj, "actionTotal", out var latVal) ? latVal : 0m;
+                    decimal lart = TryGetDecimal(lObj, "actionReceivedTotal", out var lartVal) ? lartVal : 0m;
+
+                    if (lat == 0m && p > 0m && q > 0m) lat = Math.Round(q * p, 2);
+                    if (lart == 0m && p > 0m && rq > 0m) lart = Math.Round(rq * p, 2);
+
+                    lineEntity.Quantity = q;
+                    lineEntity.ReceivedQuantity = rq > 0m ? rq : q;
+                    lineEntity.Price = p;
+                    lineEntity.ActionTotal = lat;
+                    lineEntity.ActionReceivedTotal = lart;
                 }
             }
         }

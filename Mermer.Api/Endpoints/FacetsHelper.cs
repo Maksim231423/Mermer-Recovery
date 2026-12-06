@@ -70,8 +70,7 @@ public static class FacetsHelper
                 if (grpCol == null) continue;
 
                 // Проверяем наличие колонки отключения
-                var disCol = tableCols.FirstOrDefault(c => c.Equals("is_disabled", StringComparison.OrdinalIgnoreCase));
-                var disClause = disCol != null ? $"AND \"{disCol}\" = false" : "";
+                var disClause = "";
 
                 queries.Add($@"
                     SELECT TRIM(""{grpCol}"") AS ""Key"" 
@@ -121,8 +120,7 @@ public static class FacetsHelper
                 var tagCol = tableCols.FirstOrDefault(c => c.Equals("tags", StringComparison.OrdinalIgnoreCase));
                 if (tagCol == null) continue;
 
-                var disCol = tableCols.FirstOrDefault(c => c.Equals("is_disabled", StringComparison.OrdinalIgnoreCase));
-                var disClause = disCol != null ? $"AND \"{disCol}\" = false" : "";
+                var disClause = "";
 
                 queries.Add($@"
                     SELECT TRIM(t) AS ""Key"" 
