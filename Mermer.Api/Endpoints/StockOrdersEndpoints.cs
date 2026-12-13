@@ -76,7 +76,7 @@ public static class StockOrdersEndpoints
             {
                 Id = o.Id.ToString(),
                 Code = o.Code ?? "",
-                Date = o.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                Date = o.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                 WarehouseId = o.WarehouseId?.ToString(),
                 PartnerId = o.PartnerId?.ToString(),
                 UserId = o.UserId?.ToString(),
@@ -165,7 +165,7 @@ public static class StockOrdersEndpoints
             {
                 Id = o.Id.ToString(),
                 Code = o.Code ?? "",
-                Date = o.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                Date = o.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                 WarehouseId = o.WarehouseId?.ToString(),
                 PartnerId = o.PartnerId?.ToString(),
                 UserId = o.UserId?.ToString(),

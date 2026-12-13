@@ -221,7 +221,15 @@ public static class RevenueReportsEndpoints
             await using var conn = new NpgsqlConnection(connStr);
             var rawResults = await conn.QueryAsync(new CommandDefinition(
                 sql,
-                new { whs = whIds, from = dateFrom, till = dateTill, defCurId = defaultCurrencyId, limit, offset },
+               new
+               {
+                   whs = whIds,
+                   from = new DateTimeOffset(dateFrom, TimeSpan.Zero),
+                   till = new DateTimeOffset(dateTill, TimeSpan.Zero),
+                   defCurId = defaultCurrencyId,
+                   limit,
+                   offset
+               },
                 cancellationToken: ct));
 
             var results = rawResults.Select(r =>

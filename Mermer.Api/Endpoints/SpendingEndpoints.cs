@@ -69,7 +69,7 @@ public static class SpendingEndpoints
                 {
                     Id = s.Id.ToString(),
                     Code = s.Code ?? "",
-                    Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                     Type = "ExpenseSlip",
                     FundsSlipType = "ExpenseSlip",
                     DepositoryId = s.DepositoryId?.ToString(),
@@ -141,14 +141,14 @@ public static class SpendingEndpoints
             if (s == null) return Results.NotFound();
 
             var docCurrencyId = s.DisplayCurrencyId?.ToString() ?? (await db.Currencies.FirstOrDefaultAsync(c => c.IsDefault))?.Id.ToString();
-            var convertions = await GetCurrencyConvertionsAsync(db, s.Date, ct);
+            var convertions = await GetCurrencyConvertionsAsync(db, s.Date.UtcDateTime, ct);
             decimal total = s.Lines?.Sum(l => l.Amount) ?? 0m;
 
             return Results.Ok(new
             {
                 Id = s.Id.ToString(),
                 Code = s.Code ?? "",
-                Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                 Type = "ExpenseSlip",
                 FundsSlipType = "ExpenseSlip",
                 DepositoryId = s.DepositoryId?.ToString(),
@@ -495,7 +495,7 @@ public static class SpendingEndpoints
                     {
                         TransactionId = s.Id.ToString(),
                         TransactionCode = s.Code ?? "",
-                        TransactionDate = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                        TransactionDate = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                         TransactionType = "ExpenseSlip",
                         TransactionUserId = s.UserId?.ToString(),
                         TransactionUserName = s.UserName,

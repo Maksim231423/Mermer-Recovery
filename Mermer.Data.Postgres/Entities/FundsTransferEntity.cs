@@ -10,7 +10,7 @@ public class FundsTransferEntity
 {
     [Key][Column("id")] public Guid Id { get; set; }
     [Column("code")] public string? Code { get; set; }
-    [Column("date")] public DateTime Date { get; set; }
+    [Column("date")] public DateTimeOffset Date { get; set; }
     [Column("user_id")] public Guid? UserId { get; set; }
     [Column("user_name")] public string? UserName { get; set; }
     [Column("from_depository_id")] public Guid? FromDepositoryId { get; set; }

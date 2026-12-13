@@ -384,18 +384,37 @@ public static class StockTransfersEndpoints
                     decimal receivedQty = GetDecimalProp(l, "receivedQuantity", "ReceivedQuantity");
                     decimal price = GetDecimalProp(l, "price", "Price");
 
+                    Guid? sGuid = Guid.TryParse(GetStringProp(l, "stockId", "StockId"), out var sG) ? sG : null;
+                    Guid? uGuid = Guid.TryParse(GetStringProp(l, "unitId", "UnitId"), out var uG) && uG != Guid.Empty ? uG : null;
+                    Guid? ruGuid = Guid.TryParse(GetStringProp(l, "receivedUnitId", "ReceivedUnitId"), out var ruG) && ruG != Guid.Empty ? ruG : uGuid;
+
+                    // Если единица измерения не передана — берем дефолтную единицу измерения товара из stock_units
+                    if ((!uGuid.HasValue || !ruGuid.HasValue) && sGuid.HasValue)
+                    {
+                        var defaultUnit = await db.StockUnits.AsNoTracking()
+                            .Where(u => u.StockId == sGuid.Value)
+                            .OrderByDescending(u => u.IsDefault)
+                            .FirstOrDefaultAsync();
+
+                        if (defaultUnit != null)
+                        {
+                            uGuid ??= defaultUnit.Id;
+                            ruGuid ??= defaultUnit.Id;
+                        }
+                    }
+
                     linesList.Add(new StockTransferLineEntity
                     {
                         Id = Guid.TryParse(GetStringProp(l, "id", "Id"), out var lId) && lId != Guid.Empty ? lId : Guid.NewGuid(),
                         StockTransferId = transferId,
-                        StockId = Guid.TryParse(GetStringProp(l, "stockId", "StockId"), out var sG) ? sG : null,
-                        UnitId = Guid.TryParse(GetStringProp(l, "unitId", "UnitId"), out var uG) ? uG : null,
-                        ReceivedUnitId = Guid.TryParse(GetStringProp(l, "receivedUnitId", "ReceivedUnitId"), out var ruG) ? ruG : uG,
+                        StockId = sGuid,
+                        UnitId = uGuid,
+                        ReceivedUnitId = ruGuid,
                         Quantity = qty,
-                        ReceivedQuantity = receivedQty,
+                        ReceivedQuantity = receivedQty != 0m ? receivedQty : qty,
                         Price = price,
                         ActionTotal = qty * price,
-                        ActionReceivedTotal = receivedQty * price,
+                        ActionReceivedTotal = (receivedQty != 0m ? receivedQty : qty) * price,
                         SortOrder = order++
                     });
                 }

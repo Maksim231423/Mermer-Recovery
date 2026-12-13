@@ -421,7 +421,13 @@ public static class AggregatedReportsEndpoints
                 WHERE date < @from;
                 """;
 
-            var p = new { offices = officeIds, from = dateFrom, till = dateTill, defCurId = defaultCurrencyId };
+            var p = new
+            {
+                offices = officeIds,
+                from = new DateTimeOffset(dateFrom, TimeSpan.Zero),
+                till = new DateTimeOffset(dateTill, TimeSpan.Zero),
+                defCurId = defaultCurrencyId
+            };
 
             var stocksRows = (await conn.QueryAsync(new CommandDefinition(stocksSql, p, cancellationToken: ct))).ToList();
             var fundsRows = (await conn.QueryAsync(new CommandDefinition(fundsSql, p, cancellationToken: ct))).ToList();

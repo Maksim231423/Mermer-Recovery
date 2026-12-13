@@ -333,48 +333,79 @@ WITH def_cur AS (
     SELECT @defCurId::uuid AS id
 ),
 raw_actions AS (
-    -- 1. Складские ордера
+   -- 1. Складские ордера (с конвертацией в базовую валюту USD)
+SELECT 
+    s.id AS "TransactionId",
+    s.code AS "TransactionCode",
+    s.date AS "TransactionDate",
+    COALESCE(s.slip_type, 'StockSlip') AS "TransactionType",
+    COALESCE(s.user_id::text, '00000000-0000-0000-0000-000000000000') AS "TransactionUserId",
+    'admin' AS "TransactionUserName",
+    'admin' AS "Author",
+    'admin' AS "UserName",
+    s.is_completed AS "TransactionIsCompleted",
+    false AS "TransactionIsDisabled",
+    false AS "TransactionIsCash",
+    COALESCE(s.tags, ARRAY[]::text[]) AS "TransactionTags",
+    COALESCE(s.group_name, '') AS "TransactionGroup",
+    l.id::text AS "ActionId",
+    s.warehouse_id::text AS "ActionWarehouseId",
+    '' AS "ActionRelatedObjectName",
+    l.stock_id::text AS "ActionStockId",
+    l.stock_id::text AS "StockId",
+    COALESCE(stk.code, '') AS "StockCode",
+    COALESCE(stk.name, '') AS "StockName",
+    COALESCE(stk.type, '') AS "StockType",
+    COALESCE(stk.group_name, '') AS "StockGroup",
+    COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
+    ROUND(COALESCE(lp.price_usd, calc.unit_price_usd), 2)::numeric(18,4) AS "RecommendedPrice",
+    ROUND(calc.unit_price_usd, 2)::numeric(18,4) AS "ActionPrice",
+    CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE 0 END AS "ActionIncome",
+    CASE WHEN s.slip_type NOT IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE 0 END AS "ActionExpense",
+    CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE -l.quantity END AS "ActionEffect",
+    ROUND(CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN (l.quantity * calc.unit_price_usd) ELSE -(l.quantity * calc.unit_price_usd) END, 2)::numeric(18,4) AS "GrandTotal",
+    ROUND(CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN (l.quantity * COALESCE(lp.price_usd, calc.unit_price_usd)) ELSE -(l.quantity * COALESCE(lp.price_usd, calc.unit_price_usd)) END, 2)::numeric(18,4) AS "RecommendedTotal",
+    ROUND(CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN (l.quantity * calc.unit_price_usd) ELSE -(l.quantity * calc.unit_price_usd) END, 2)::numeric(18,4) AS "GrandTotalInCustomCurrency",
+    0::numeric(18,4) AS "ActionDiscount",
+    0::numeric(18,4) AS "ActionOverhead"
+FROM stock_slip_lines l
+JOIN stock_slips s ON s.id = l.stock_slip_id
+LEFT JOIN stocks stk ON stk.id = l.stock_id
+LEFT JOIN LATERAL (
+    SELECT r.multiplier, r.divider 
+    FROM currency_rates r 
+    WHERE r.currency_id = COALESCE(l.currency_id, s.display_currency_id)
+    ORDER BY (r.valid_from <= s.date) DESC, r.valid_from DESC 
+    LIMIT 1
+) cr_line ON true
+CROSS JOIN LATERAL (
     SELECT 
-        s.id AS "TransactionId",
-        s.code AS "TransactionCode",
-        s.date AS "TransactionDate",
-        COALESCE(s.slip_type, 'StockSlip') AS "TransactionType",
-        COALESCE(s.user_id::text, '00000000-0000-0000-0000-000000000000') AS "TransactionUserId",
-        'admin' AS "TransactionUserName",
-        'admin' AS "Author",
-        'admin' AS "UserName",
-        s.is_completed AS "TransactionIsCompleted",
-        false AS "TransactionIsDisabled",
-        false AS "TransactionIsCash",
-        COALESCE(s.tags, ARRAY[]::text[]) AS "TransactionTags",
-        COALESCE(s.group_name, '') AS "TransactionGroup",
-        l.id::text AS "ActionId",
-        s.warehouse_id::text AS "ActionWarehouseId",
-        '' AS "ActionRelatedObjectName",
-        l.stock_id::text AS "ActionStockId",
-        l.stock_id::text AS "StockId",
-        COALESCE(stk.code, '') AS "StockCode",
-        COALESCE(stk.name, '') AS "StockName",
-        COALESCE(stk.type, '') AS "StockType",
-        COALESCE(stk.group_name, '') AS "StockGroup",
-        COALESCE(stk.tags, ARRAY[]::text[]) AS "StockTags",
-        l.price::numeric(18,4) AS "RecommendedPrice",
-        l.price::numeric(18,4) AS "ActionPrice",
-        CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE 0 END AS "ActionIncome",
-        CASE WHEN s.slip_type NOT IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE 0 END AS "ActionExpense",
-        CASE WHEN s.slip_type IN ('StockOpening', 'RevisionExceed') THEN l.quantity ELSE -l.quantity END AS "ActionEffect",
-        (l.quantity * l.price)::numeric(18,4) AS "GrandTotal",
-        (l.quantity * l.price)::numeric(18,4) AS "RecommendedTotal",
-        (l.quantity * l.price)::numeric(18,4) AS "GrandTotalInCustomCurrency",
-        0::numeric(18,4) AS "ActionDiscount",
-        0::numeric(18,4) AS "ActionOverhead"
-    FROM stock_slip_lines l
-    JOIN stock_slips s ON s.id = l.stock_slip_id
-    LEFT JOIN stocks stk ON stk.id = l.stock_id
-    WHERE s.date >= @start AND s.date <= @end
-      AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
-      AND (@comp IS NULL OR s.is_completed = @comp)
-      AND (cardinality(@whs) = 0 OR s.warehouse_id = ANY(@whs))
+        (l.price * CASE 
+            WHEN COALESCE(l.currency_id, s.display_currency_id) IS NULL 
+                 OR COALESCE(l.currency_id, s.display_currency_id) = (SELECT id FROM def_cur) THEN 1.0
+            ELSE COALESCE(cr_line.multiplier / NULLIF(cr_line.divider, 0), 1.0)
+        END) AS unit_price_usd
+) calc
+LEFT JOIN LATERAL (
+    SELECT 
+        sp.price * CASE
+            WHEN sp.currency_id IS NULL OR sp.currency_id = (SELECT id FROM def_cur) THEN 1.0
+            ELSE COALESCE(
+                (SELECT r2.multiplier / NULLIF(r2.divider, 0)
+                 FROM currency_rates r2
+                 WHERE r2.currency_id = sp.currency_id
+                 ORDER BY (r2.valid_from <= s.date) DESC, r2.valid_from DESC
+                 LIMIT 1), 1.0)
+        END AS price_usd
+    FROM stock_prices sp 
+    WHERE sp.stock_id = l.stock_id 
+    ORDER BY (sp.valid_from <= s.date) DESC, sp.valid_from DESC 
+    LIMIT 1
+) lp ON true
+WHERE s.date >= @start AND s.date <= @end
+  AND (@stockGuid IS NULL OR l.stock_id = @stockGuid)
+  AND (@comp IS NULL OR s.is_completed = @comp)
+  AND (cardinality(@whs) = 0 OR s.warehouse_id = ANY(@whs))
 
     UNION ALL
 

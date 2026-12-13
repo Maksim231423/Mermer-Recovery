@@ -10,7 +10,7 @@ public class FundsSlipEntity
 {
     [Key][Column("id")] public Guid Id { get; set; }
     [Column("code")] public string? Code { get; set; }
-    [Column("date")] public DateTime Date { get; set; }
+    [Column("date")] public DateTimeOffset Date { get; set; }
     [Column("funds_slip_type")] public string FundsSlipType { get; set; } = null!;
     [Column("user_id")] public Guid? UserId { get; set; }
     [Column("user_name")] public string? UserName { get; set; }

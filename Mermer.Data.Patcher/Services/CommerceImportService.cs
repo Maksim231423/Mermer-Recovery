@@ -678,10 +678,14 @@ public class CommerceImportService
     private static bool TryGetDateTime(JsonElement body, string name, out DateTimeOffset res)
     {
         res = default;
-        if (TryGetPropAnywhere(body, name, out var v) && v.ValueKind == JsonValueKind.String && DateTime.TryParse(v.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dt))
+        if (TryGetPropAnywhere(body, name, out var v) && v.ValueKind == JsonValueKind.String)
         {
-            res = new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
-            return true;
+            var str = v.GetString()?.Trim();
+            if (DateTimeOffset.TryParse(str, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+            {
+                res = new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+                return true;
+            }
         }
         return false;
     }

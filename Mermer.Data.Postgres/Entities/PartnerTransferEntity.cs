@@ -16,7 +16,7 @@ public class PartnerTransferEntity
     public string Code { get; set; } = string.Empty;
 
     [Column("date")]
-    public DateTime Date { get; set; }
+    public DateTimeOffset Date { get; set; }
 
     [Column("user_id")]
     public Guid? UserId { get; set; }

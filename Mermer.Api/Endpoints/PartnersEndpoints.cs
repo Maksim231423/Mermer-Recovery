@@ -220,8 +220,8 @@ public static class PartnersEndpoints
             string? fromStr = req.Query["from"].FirstOrDefault();
             string? tillStr = req.Query["till"].FirstOrDefault();
 
-            DateTime fUtc = ParseSafeDate(fromStr, isTill: false);
-            DateTime tUtc = ParseSafeDate(tillStr, isTill: true, fromStr);
+            var fUtc = ParseSafeDate(fromStr, isTill: false);
+            var tUtc = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             Guid? singlePartnerGuid = Guid.TryParse(partnerId, out var pG) ? pG : null;
 
@@ -627,8 +627,8 @@ public static class PartnersEndpoints
             string? fromStr = req.Query["from"].FirstOrDefault();
             string? tillStr = req.Query["till"].FirstOrDefault();
 
-            DateTime fDate = ParseSafeDate(fromStr, isTill: false);
-            DateTime tDate = ParseSafeDate(tillStr, isTill: true, fromStr);
+            var fDate = ParseSafeDate(fromStr, isTill: false);
+            var tDate = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             var count = await db.PartnerSlips
                 .AsNoTracking()
@@ -654,8 +654,8 @@ public static class PartnersEndpoints
             string? fromStr = req.Query["from"].FirstOrDefault();
             string? tillStr = req.Query["till"].FirstOrDefault();
 
-            DateTime fDate = ParseSafeDate(fromStr, isTill: false);
-            DateTime tDate = ParseSafeDate(tillStr, isTill: true, fromStr);
+            var fDate = ParseSafeDate(fromStr, isTill: false);
+            var tDate = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             // Загружаем базовую валюту системы (USD)
             var defCur = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault && !c.IsDisabled, ct)
@@ -703,8 +703,8 @@ public static class PartnersEndpoints
                 {
                     foreach (var l in s.Lines)
                     {
-                        totalDebitUsd += ConvertToBase(l.DebitAmount, l.DebitCurrencyId ?? defaultCurrencyId, s.Date);
-                        totalCreditUsd += ConvertToBase(l.CreditAmount, l.CreditCurrencyId ?? defaultCurrencyId, s.Date);
+                        totalDebitUsd += ConvertToBase(l.DebitAmount, l.DebitCurrencyId ?? defaultCurrencyId, s.Date.UtcDateTime);
+                        totalCreditUsd += ConvertToBase(l.CreditAmount, l.CreditCurrencyId ?? defaultCurrencyId, s.Date.UtcDateTime);
                     }
                 }
 
@@ -712,7 +712,7 @@ public static class PartnersEndpoints
                 {
                     Id = s.Id.ToString(),
                     Code = s.Code,
-                    Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                     SlipType = s.SlipType == "PartnerOpeningBalance" ? 0 : 1,
                     Type = s.SlipType,
                     OfficeId = s.OfficeId?.ToString(),
@@ -774,14 +774,14 @@ public static class PartnersEndpoints
                 officeGuid = defOffice?.Id;
             }
 
-            DateTime slipDate = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
+            DateTimeOffset slipDate = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
             string dateStr = GetJsonString(root, "date", "Date");
             if (!string.IsNullOrEmpty(dateStr))
             {
-                if (DateTimeOffset.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
-                    slipDate = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
-                else if (DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
-                    slipDate = DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc);
+                if (DateTimeOffset.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                    slipDate = new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+                else if (DateTime.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                    slipDate = new DateTimeOffset(parsedDate, TimeSpan.Zero);
             }
 
             string groupName = GetJsonString(root, "group", "Group") ?? string.Empty;
@@ -967,8 +967,8 @@ public static class PartnersEndpoints
             string? fromStr = req.Query["from"].FirstOrDefault();
             string? tillStr = req.Query["till"].FirstOrDefault();
 
-            DateTime fDate = ParseSafeDate(fromStr, isTill: false);
-            DateTime tDate = ParseSafeDate(tillStr, isTill: true, fromStr); // <-- передаем fromStr
+            var fDate = ParseSafeDate(fromStr, isTill: false);
+            var tDate = ParseSafeDate(tillStr, isTill: true, fromStr); // <-- передаем fromStr
 
             var count = await db.PartnerTransfers
              .AsNoTracking()
@@ -988,8 +988,8 @@ public static class PartnersEndpoints
             string? fromStr = req.Query["from"].FirstOrDefault();
             string? tillStr = req.Query["till"].FirstOrDefault();
 
-            DateTime fDate = ParseSafeDate(fromStr, isTill: false);
-            DateTime tDate = ParseSafeDate(tillStr, isTill: true, fromStr);
+            var fDate = ParseSafeDate(fromStr, isTill: false);
+            var tDate = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             var transfers = await db.PartnerTransfers
                 .AsNoTracking()
@@ -1018,7 +1018,7 @@ public static class PartnersEndpoints
                 var currencyConvertions = usedCurrencyIds.Select(cId =>
                 {
                     var rate = allRates
-                        .Where(r => r.CurrencyId == cId && r.ValidFrom <= t.Date)
+                        .Where(r => r.CurrencyId == cId && r.ValidFrom <= t.Date.UtcDateTime)
                         .OrderByDescending(r => r.ValidFrom)
                         .FirstOrDefault();
 
@@ -1044,7 +1044,7 @@ public static class PartnersEndpoints
                 {
                     Id = t.Id.ToString(),
                     Code = t.Code,
-                    Date = t.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    Date = t.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                     Type = "PartnerTransfer",
                     UserName = t.UserName ?? "admin",
                     Group = normalizedGroup,
@@ -1096,14 +1096,14 @@ public static class PartnersEndpoints
 
             string code = GetJsonString(root, "code", "Code") ?? $"DOC-{DateTime.UtcNow:yyMMddHHmmss}";
 
-            DateTime transferDate = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
+            DateTimeOffset transferDate = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
             string dateStr = GetJsonString(root, "date", "Date");
             if (!string.IsNullOrEmpty(dateStr))
             {
-                if (DateTimeOffset.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
-                    transferDate = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
-                else if (DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
-                    transferDate = DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc);
+                if (DateTimeOffset.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                    transferDate = new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+                else if (DateTime.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                    transferDate = new DateTimeOffset(parsedDate, TimeSpan.Zero);
             }
 
             string rawGroup = GetJsonString(root, "group", "Group");
@@ -1131,6 +1131,11 @@ public static class PartnersEndpoints
             var defOffice = await db.Offices.AsNoTracking().FirstOrDefaultAsync(o => !o.IsDisabled);
             Guid? defaultOfficeId = defOffice?.Id;
 
+            string? rootOffStr = GetJsonString(root, "officeId", "OfficeId");
+            Guid? rootOfficeId = Guid.TryParse(rootOffStr, out var parsedRootOff) && parsedRootOff != Guid.Empty
+                ? parsedRootOff
+                : defaultOfficeId;
+
             var defCur = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault && !c.IsDisabled)
                          ?? await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => !c.IsDisabled);
             Guid? defaultCurrencyId = defCur?.Id;
@@ -1157,7 +1162,7 @@ public static class PartnersEndpoints
                     string officeIdStr = GetJsonString(l, "officeId", "OfficeId");
                     Guid? oGuid = Guid.TryParse(officeIdStr, out var parsedO) && parsedO != Guid.Empty
                         ? parsedO
-                        : defaultOfficeId;
+                        : rootOfficeId;
 
                     string partnerIdStr = GetJsonString(l, "partnerId", "PartnerId");
                     Guid? pGuid = Guid.TryParse(partnerIdStr, out var parsedP) ? parsedP : null;
@@ -1254,8 +1259,8 @@ public static class PartnersEndpoints
             string? fromStr = req.Query["from"].FirstOrDefault();
             string? tillStr = req.Query["till"].FirstOrDefault();
 
-            DateTime fUtc = ParseSafeDate(fromStr, isTill: false);
-            DateTime tUtc = ParseSafeDate(tillStr, isTill: true, fromStr);
+            var fUtc = ParseSafeDate(fromStr, isTill: false);
+            var tUtc = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             Guid? pGuid = Guid.TryParse(partnerId, out var g) ? g : null;
 
@@ -1349,8 +1354,8 @@ public static class PartnersEndpoints
             string? fromStr = req.Query["from"].FirstOrDefault();
             string? tillStr = req.Query["till"].FirstOrDefault();
 
-            DateTime fUtc = ParseSafeDate(fromStr, isTill: false);
-            DateTime tUtc = ParseSafeDate(tillStr, isTill: true, fromStr);
+            var fUtc = ParseSafeDate(fromStr, isTill: false);
+            var tUtc = ParseSafeDate(tillStr, isTill: true, fromStr);
 
             Guid? pGuid = Guid.TryParse(partnerId, out var g) ? g : null;
 
@@ -1519,27 +1524,45 @@ raw_actions AS (
       AND fs.date >= @from AND fs.date <= @till
       AND (@completed::bool IS NULL OR fs.is_completed = @completed)
 
-    UNION ALL
+UNION ALL
 
-    SELECT 
-        ps.id::text                               AS "TransactionId",
-        ps.code                                   AS "TransactionCode",
-        ps.slip_type                              AS "TransactionType",
-        (ps.date AT TIME ZONE 'UTC')              AS "TransactionDate",
-        COALESCE(ps.office_id, @defOffice)::text  AS "ActionOfficeId",
-        psl.partner_id::text                      AS "ActionPartnerId",
-        psl.debit_amount                          AS "ActionDebit",
-        psl.credit_amount                         AS "ActionCredit",
-        ps.user_name                              AS "TransactionUserName",
-        ps.is_completed                           AS "TransactionIsCompleted",
-        ps.is_disabled                            AS "TransactionIsDisabled"
-    FROM partner_slip_lines psl
-    JOIN partner_slips ps ON ps.id = psl.partner_slip_id
-    WHERE psl.partner_id IS NOT NULL
-      AND (@partner::uuid IS NULL OR psl.partner_id = @partner)
-      AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ps.office_id, @defOffice) = ANY(@offices))
-      AND ps.date >= @from AND ps.date <= @till
-      AND (@completed::bool IS NULL OR ps.is_completed = @completed)
+SELECT 
+    pt.id::text                               AS "TransactionId",
+    pt.code                                   AS "TransactionCode",
+    'PartnerTransfer'                         AS "TransactionType",
+    (pt.date AT TIME ZONE 'UTC')              AS "TransactionDate",
+    COALESCE(ptl.office_id, @defOffice)::text AS "ActionOfficeId",
+    ptl.partner_id::text                      AS "ActionPartnerId",
+    (ptl.debit_amount * CASE 
+        WHEN ptl.debit_currency_id IS NULL OR ptl.debit_currency_id = (SELECT id FROM def_cur) THEN 1.0
+        ELSE COALESCE(td_cr.multiplier / NULLIF(td_cr.divider, 0), 1.0)
+    END)::numeric(18,4)                       AS "ActionDebit",
+    (ptl.credit_amount * CASE 
+        WHEN ptl.credit_currency_id IS NULL OR ptl.credit_currency_id = (SELECT id FROM def_cur) THEN 1.0
+        ELSE COALESCE(tc_cr.multiplier / NULLIF(tc_cr.divider, 0), 1.0)
+    END)::numeric(18,4)                       AS "ActionCredit",
+    COALESCE(pt.user_name, 'admin')           AS "TransactionUserName",
+    pt.is_completed                           AS "TransactionIsCompleted",
+    pt.is_disabled                            AS "TransactionIsDisabled"
+FROM partner_transfer_lines ptl
+JOIN partner_transfers pt ON pt.id = ptl.partner_transfer_id
+LEFT JOIN LATERAL (
+    SELECT r.multiplier, r.divider 
+    FROM currency_rates r 
+    WHERE r.currency_id = ptl.debit_currency_id AND r.valid_from <= pt.date 
+    ORDER BY r.valid_from DESC LIMIT 1
+) td_cr ON true
+LEFT JOIN LATERAL (
+    SELECT r.multiplier, r.divider 
+    FROM currency_rates r 
+    WHERE r.currency_id = ptl.credit_currency_id AND r.valid_from <= pt.date 
+    ORDER BY r.valid_from DESC LIMIT 1
+) tc_cr ON true
+WHERE ptl.partner_id IS NOT NULL
+  AND (@partner::uuid IS NULL OR ptl.partner_id = @partner)
+  AND (cardinality(@offices::uuid[]) = 0 OR COALESCE(ptl.office_id, @defOffice) = ANY(@offices))
+  AND pt.date >= @from AND pt.date <= @till
+  AND (@completed::bool IS NULL OR pt.is_completed = @completed)
 
     UNION ALL
 
@@ -1654,9 +1677,18 @@ LIMIT @take;
             if (!pGuid.HasValue)
                 return Results.Ok(new { Balance = 0m });
 
-            DateTime dUtc = !string.IsNullOrEmpty(dateStr)
-                ? ParseSafeDate(dateStr, isTill: false)
-                : DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc); // <-- UtcNow вместо Now
+            DateTimeOffset dUtc;
+            if (!string.IsNullOrEmpty(dateStr))
+            {
+                var parsed = ParseSafeDate(dateStr, isTill: false);
+                dUtc = parsed.TimeOfDay == TimeSpan.Zero
+                    ? new DateTimeOffset(parsed.Date.AddDays(1).AddTicks(-1), TimeSpan.Zero)
+                    : parsed;
+            }
+            else
+            {
+                dUtc = new DateTimeOffset(DateTime.UtcNow, TimeSpan.Zero);
+            }
 
             var defCur = await db.Currencies.AsNoTracking().FirstOrDefaultAsync(c => c.IsDefault && !c.IsDisabled, ct)
                          ?? await db.Currencies.AsNoTracking().FirstOrDefaultAsync(ct);
@@ -1670,26 +1702,51 @@ LIMIT @take;
                     SELECT @defCurId::uuid AS id
                 ),
                 moves AS (
-                    -- 1. Накладные
+                    -- 1. Накладные (только неоплаченный остаток "на запись", как в /balances/by-type)
                     SELECT 
-                        CASE 
-                            WHEN i.invoice_type IN ('Sales', 'PurchaseReturn') THEN
-                                COALESCE(SUM(il.quantity * (il.price * CASE 
-                                    WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                                    ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                                END)), 0)
-                            ELSE 0
+                        CASE WHEN i.invoice_type IN ('Sales', 'PurchaseReturn') 
+                             THEN GREATEST(0, (
+                                 COALESCE((SELECT SUM(il.quantity * (il.price * CASE 
+                                     WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                     ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+                                 END)) FROM invoice_lines il WHERE il.invoice_id = i.id), 0)
+                                 - COALESCE((SELECT SUM(ip.amount * CASE 
+                                     WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                     ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                                 END) FROM invoice_payments ip 
+                                 LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                                 WHERE ip.invoice_id = i.id AND ip.payment_type = 'Payment'), 0)
+                                 + COALESCE((SELECT SUM(ip.amount * CASE 
+                                     WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                     ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                                 END) FROM invoice_payments ip 
+                                 LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                                 WHERE ip.invoice_id = i.id AND ip.payment_type = 'Change'), 0)
+                             ))
+                             ELSE 0 
                         END AS debit,
-                        CASE 
-                            WHEN i.invoice_type IN ('Purchase', 'SalesReturn') THEN
-                                COALESCE(SUM(il.quantity * (il.price * CASE 
-                                    WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
-                                    ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
-                                END)), 0)
-                            ELSE 0
+                        CASE WHEN i.invoice_type IN ('Purchase', 'SalesReturn') 
+                             THEN GREATEST(0, (
+                                 COALESCE((SELECT SUM(il.quantity * (il.price * CASE 
+                                     WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                     ELSE COALESCE(cr.multiplier / NULLIF(cr.divider, 0), 1.0)
+                                 END)) FROM invoice_lines il WHERE il.invoice_id = i.id), 0)
+                                 - COALESCE((SELECT SUM(ip.amount * CASE 
+                                     WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                     ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                                 END) FROM invoice_payments ip 
+                                 LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                                 WHERE ip.invoice_id = i.id AND ip.payment_type = 'Payment'), 0)
+                                 + COALESCE((SELECT SUM(ip.amount * CASE 
+                                     WHEN ip.currency_id IS NULL OR ip.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                     ELSE COALESCE(pcr.multiplier / NULLIF(pcr.divider, 0), 1.0)
+                                 END) FROM invoice_payments ip 
+                                 LEFT JOIN LATERAL (SELECT r.multiplier, r.divider FROM currency_rates r WHERE r.currency_id = ip.currency_id AND r.valid_from <= i.date ORDER BY r.valid_from DESC LIMIT 1) pcr ON true
+                                 WHERE ip.invoice_id = i.id AND ip.payment_type = 'Change'), 0)
+                             ))
+                             ELSE 0 
                         END AS credit
                     FROM invoices i
-                    JOIN invoice_lines il ON il.invoice_id = i.id
                     LEFT JOIN LATERAL (
                         SELECT r.multiplier, r.divider 
                         FROM currency_rates r 
@@ -1698,31 +1755,27 @@ LIMIT @take;
                     ) cr ON true
                     WHERE i.partner_id = @partner
                       AND i.is_disabled = false
+                      AND i.debit_credit_left_amount = true
                       AND (@office::uuid IS NULL OR COALESCE(i.office_id, @defOffice) = @office)
-                      AND i.date < @docDate
+                      AND i.date <= @docDate
                       AND (@excludeId::uuid IS NULL OR i.id <> @excludeId)
-                    GROUP BY i.invoice_type
 
                     UNION ALL
 
                     -- 2. Кассовые ордера
                     SELECT 
-                        CASE 
-                            WHEN fs.funds_slip_type IN ('Expense', 'Payment') THEN
-                                COALESCE(SUM(fsl.amount * CASE 
-                                    WHEN fsl.currency_id IS NULL OR fsl.currency_id = (SELECT id FROM def_cur) THEN 1.0
-                                    ELSE COALESCE(line_cr.multiplier / NULLIF(line_cr.divider, 0), 1.0)
-                                END), 0)
-                            ELSE 0
-                        END AS debit,
-                        CASE 
-                            WHEN fs.funds_slip_type IN ('Income', 'Collection', 'FundsOpening', 'FundsRevisionExceed') THEN
-                                COALESCE(SUM(fsl.amount * CASE 
-                                    WHEN fsl.currency_id IS NULL OR fsl.currency_id = (SELECT id FROM def_cur) THEN 1.0
-                                    ELSE COALESCE(line_cr.multiplier / NULLIF(line_cr.divider, 0), 1.0)
-                                END), 0)
-                            ELSE 0
-                        END AS credit
+                        CASE WHEN fs.funds_slip_type IN ('Expense', 'Payment') THEN
+                            COALESCE(SUM(fsl.amount * CASE 
+                                WHEN fsl.currency_id IS NULL OR fsl.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                ELSE COALESCE(line_cr.multiplier / NULLIF(line_cr.divider, 0), 1.0)
+                            END), 0)
+                        ELSE 0 END AS debit,
+                        CASE WHEN fs.funds_slip_type IN ('Income', 'Collection', 'FundsOpening', 'FundsRevisionExceed') THEN
+                            COALESCE(SUM(fsl.amount * CASE 
+                                WHEN fsl.currency_id IS NULL OR fsl.currency_id = (SELECT id FROM def_cur) THEN 1.0
+                                ELSE COALESCE(line_cr.multiplier / NULLIF(line_cr.divider, 0), 1.0)
+                            END), 0)
+                        ELSE 0 END AS credit
                     FROM funds_slips fs
                     JOIN funds_slip_lines fsl ON fsl.funds_slip_id = fs.id
                     LEFT JOIN LATERAL (
@@ -1734,7 +1787,7 @@ LIMIT @take;
                     WHERE fs.partner_id = @partner
                       AND fs.is_disabled = false
                       AND (@office::uuid IS NULL OR COALESCE(fs.office_id, @defOffice) = @office)
-                      AND fs.date < @docDate
+                      AND fs.date <= @docDate
                       AND (@excludeId::uuid IS NULL OR fs.id <> @excludeId)
                     GROUP BY fs.funds_slip_type
 
@@ -1749,7 +1802,7 @@ LIMIT @take;
                     WHERE psl.partner_id = @partner
                       AND ps.is_disabled = false
                       AND (@office::uuid IS NULL OR COALESCE(ps.office_id, @defOffice) = @office)
-                      AND ps.date < @docDate
+                      AND ps.date <= @docDate
                       AND (@excludeId::uuid IS NULL OR ps.id <> @excludeId)
 
                     UNION ALL
@@ -1763,7 +1816,7 @@ LIMIT @take;
                     WHERE ptl.partner_id = @partner
                       AND pt.is_disabled = false
                       AND (@office::uuid IS NULL OR COALESCE(ptl.office_id, @defOffice) = @office)
-                      AND pt.date < @docDate
+                      AND pt.date <= @docDate
                       AND (@excludeId::uuid IS NULL OR pt.id <> @excludeId)
                 )
                 SELECT COALESCE(SUM(debit - credit), 0)::numeric(18,4) AS "Balance"
@@ -1824,7 +1877,7 @@ LIMIT @take;
         return DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
     }
 
-    private static DateTime ParseSafeDate(string? raw, bool isTill, string? fromRaw = null)
+    private static DateTimeOffset ParseSafeDate(string? raw, bool isTill, string? fromRaw = null)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return isTill ? DateTime.SpecifyKind(new DateTime(2099, 12, 31, 23, 59, 59), DateTimeKind.Utc)

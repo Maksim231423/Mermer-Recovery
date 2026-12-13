@@ -1,12 +1,13 @@
-﻿using System;
+﻿using Mermer.Data.Postgres;
+using Mermer.Data.Postgres.Entities;
+using Microsoft.EntityFrameworkCore;
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Microsoft.EntityFrameworkCore;
-using Mermer.Data.Postgres;
-using Mermer.Data.Postgres.Entities;
 
 namespace Mermer.Data.Patcher.Services;
 
@@ -662,7 +663,8 @@ public class EnterpriseImportService
                 DateTime validFrom = DateTime.UtcNow;
                 if (props.TryGetProperty("validFrom", out var vfProp) && vfProp.ValueKind == JsonValueKind.String)
                 {
-                    DateTime.TryParse(vfProp.GetString(), out validFrom);
+                    if (DateTimeOffset.TryParse(vfProp.GetString()?.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                        validFrom = dto.DateTime;
                 }
 
                 decimal multiplier = 1m;

@@ -50,6 +50,22 @@ public static class StockSlipsEndpoints
                     };
                 }
 
+                var allRates = await db.CurrencyRates
+            .AsNoTracking()
+            .OrderByDescending(r => r.ValidFrom)
+            .ToListAsync(ct);
+
+                decimal ConvertToUsd(decimal amount, Guid? curId, DateTimeOffset docDate)
+                {
+                    if (amount == 0m || curId == null || curId.ToString() == defCurId) return amount;
+                    var d = docDate.UtcDateTime.Date;
+                    var rate = allRates.FirstOrDefault(r => r.CurrencyId == curId.Value && r.ValidFrom.Date <= d)
+                               ?? allRates.FirstOrDefault(r => r.CurrencyId == curId.Value);
+                    if (rate != null && rate.Divider != 0m)
+                        return amount * rate.Multiplier / rate.Divider;
+                    return amount;
+                }
+
                 string? fromStr = req.Query["from"].FirstOrDefault();
                 string? tillStr = req.Query["till"].FirstOrDefault();
                 string? warehouseId = req.Query["warehouseId"].FirstOrDefault();
@@ -118,18 +134,19 @@ public static class StockSlipsEndpoints
                     var linesList = new List<object>();
                     var unitConvertionsDict = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
 
-                    decimal linesSum = (linesGrouped.TryGetValue(s.Id, out var slipLines) && slipLines.Any())
-                          ? slipLines.Sum(l => l.ActionTotal != 0m ? l.ActionTotal : (l.Quantity * l.Price))
-                          : 0m;
+                    linesGrouped.TryGetValue(s.Id, out var slipLines);
+                    decimal totalUsd = 0m;
 
                     // Если строки есть и в них реально посчитана сумма — отдаем их
-                    if (slipLines != null && slipLines.Any() && linesSum > 0m)
+                    if (slipLines != null && slipLines.Any())
                     {
                         foreach (var l in slipLines)
                         {
                             var sId = l.StockId?.ToString() ?? Guid.Empty.ToString();
                             var uId = l.UnitId?.ToString() ?? Guid.Empty.ToString();
-                            decimal lineTotal = l.ActionTotal != 0m ? l.ActionTotal : (l.Quantity * l.Price);
+                            decimal lineTotalOriginal = l.ActionTotal != 0m ? l.ActionTotal : (l.Quantity * l.Price);
+                            decimal lineTotalUsd = ConvertToUsd(lineTotalOriginal, l.CurrencyId, s.Date);
+                            totalUsd += lineTotalUsd;
 
                             linesList.Add(new
                             {
@@ -140,9 +157,9 @@ public static class StockSlipsEndpoints
                                 CurrencyId = l.CurrencyId?.ToString() ?? defCurId,
                                 Quantity = l.Quantity > 0m ? l.Quantity : 1m,
                                 ActionQuantity = l.Quantity > 0m ? l.Quantity : 1m,
-                                Price = l.Price > 0m ? l.Price : lineTotal,
-                                Total = lineTotal,
-                                ActionTotal = lineTotal,
+                                Price = l.Price > 0m ? l.Price : lineTotalOriginal,
+                                Total = lineTotalUsd,
+                                ActionTotal = lineTotalUsd,
                                 SortOrder = l.SortOrder
                             });
 
@@ -190,9 +207,10 @@ public static class StockSlipsEndpoints
                         };
                     }
 
-                    decimal finalTotal = s.DisplayTotal != 0m
-                        ? s.DisplayTotal
-                        : (linesSum > 0m ? linesSum : 0m);
+                    if (s.DisplayTotal > 0m && !linesList.Any())
+                        totalUsd = s.DisplayTotal;
+
+                    decimal finalTotal = Math.Round(totalUsd, 2, MidpointRounding.AwayFromZero);
 
 
                     return new

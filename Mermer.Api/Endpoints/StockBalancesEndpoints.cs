@@ -426,6 +426,7 @@ public static class StockBalancesEndpoints
         {
             string? dateStr = req.Query["date"].FirstOrDefault();
             DateTimeOffset date = ParseSafeEndOfDayOffset(dateStr);
+            DateTime dateUtc = date.UtcDateTime;
 
             string? displayCurrencyId = req.Query["displayCurrencyId"].FirstOrDefault();
             Guid? displayCurrGuid = Guid.TryParse(displayCurrencyId, out var dcG) ? dcG : null;
@@ -531,8 +532,8 @@ public static class StockBalancesEndpoints
                     s.Tags,
                     UnitName = s.Units.Where(u => u.IsDefault).Select(u => u.Name).FirstOrDefault()
                                ?? s.Units.Select(u => u.Name).FirstOrDefault() ?? "",
-                    Price = s.Prices.Where(p => p.ValidFrom <= date).OrderByDescending(p => p.ValidFrom).Select(p => p.Price).FirstOrDefault(),
-                    CurrencyId = s.Prices.Where(p => p.ValidFrom <= date).OrderByDescending(p => p.ValidFrom).Select(p => (Guid?)p.CurrencyId).FirstOrDefault()
+                    Price = s.Prices.Where(p => p.ValidFrom <= dateUtc).OrderByDescending(p => p.ValidFrom).Select(p => p.Price).FirstOrDefault(),
+                    CurrencyId = s.Prices.Where(p => p.ValidFrom <= dateUtc).OrderByDescending(p => p.ValidFrom).Select(p => (Guid?)p.CurrencyId).FirstOrDefault()
                 })
                 .ToListAsync(ct);
 
@@ -544,7 +545,7 @@ public static class StockBalancesEndpoints
                 : (currencies.FirstOrDefault(c => c.IsDefault) ?? currencies.FirstOrDefault());
 
             var dispRate = displayCurrency != null
-                ? rates.Where(r => r.CurrencyId == displayCurrency.Id && r.ValidFrom <= date).OrderByDescending(r => r.ValidFrom).FirstOrDefault()
+                ? rates.Where(r => r.CurrencyId == displayCurrency.Id && r.ValidFrom <= dateUtc).OrderByDescending(r => r.ValidFrom).FirstOrDefault()
                 : null;
 
             decimal dispMult = dispRate?.Multiplier ?? 1m;
@@ -567,7 +568,7 @@ public static class StockBalancesEndpoints
 
                     if (stock.CurrencyId.HasValue)
                     {
-                        var currRate = rates.Where(r => r.CurrencyId == stock.CurrencyId.Value && r.ValidFrom <= date)
+                        var currRate = rates.Where(r => r.CurrencyId == stock.CurrencyId.Value && r.ValidFrom <= dateUtc)
                                             .OrderByDescending(r => r.ValidFrom)
                                             .FirstOrDefault();
                         currMult = currRate?.Multiplier ?? 1m;

@@ -96,13 +96,19 @@ public class PgStockBalancesRepository : IStockBalancesRepository
 
         const string sql = """
             SELECT
-                warehouse_id,
-                stock_id,
-                income,
-                expense
-            FROM stock_balances
-            WHERE (@warehouseIds::uuid[] IS NULL OR warehouse_id = ANY(@warehouseIds))
-              AND (@stockIds::uuid[]     IS NULL OR stock_id     = ANY(@stockIds))
+                i.warehouse_id,
+                il.stock_id,
+                COALESCE(SUM(il.quantity) FILTER (WHERE i.invoice_type IN ('Purchase','SalesReturn')), 0)::numeric(18,4) AS income,
+                COALESCE(SUM(il.quantity) FILTER (WHERE i.invoice_type IN ('Sales','PurchaseReturn')),  0)::numeric(18,4) AS expense
+            FROM invoice_lines il
+            JOIN invoices i ON i.id = il.invoice_id
+            WHERE il.stock_id   = @stockId
+              AND i.is_completed = true
+              AND i.is_disabled  = false
+              AND (i.date AT TIME ZONE 'UTC')::date <= @date::date
+              AND i.warehouse_id IS NOT NULL
+              AND (@warehouseIds::uuid[] IS NULL OR i.warehouse_id = ANY(@warehouseIds))
+            GROUP BY i.warehouse_id, il.stock_id
             """;
 
         await using var conn = new NpgsqlConnection(_connectionString);
@@ -197,11 +203,11 @@ public class PgStockBalancesRepository : IStockBalancesRepository
                 SELECT @defCurId::uuid AS id
             )
             SELECT
-                i.date::date                                      AS action_date,
+                (i.date AT TIME ZONE 'UTC')::date                 AS action_date,
                 i.invoice_type,
                 i.warehouse_id,
                 w.name                                            AS warehouse_name,
-                SUM(il.quantity)::numeric(18,4)                  AS quantity,
+                SUM(il.quantity)::numeric(18,4)                   AS quantity,
                 -- Конвертируем цену строки накладной в базовую валюту USD
                 SUM(il.quantity * (il.price * CASE 
                     WHEN i.display_currency_id IS NULL OR i.display_currency_id = (SELECT id FROM def_cur) THEN 1.0
@@ -211,7 +217,7 @@ public class PgStockBalancesRepository : IStockBalancesRepository
                               THEN il.quantity ELSE -il.quantity END))
                 OVER (
                     PARTITION BY i.warehouse_id
-                    ORDER BY i.date::date
+                    ORDER BY (i.date AT TIME ZONE 'UTC')::date
                     ROWS UNBOUNDED PRECEDING
                 )::numeric(18,4)                                  AS running_balance
             FROM invoice_lines il
@@ -225,11 +231,11 @@ public class PgStockBalancesRepository : IStockBalancesRepository
             ) cr ON true
             WHERE il.stock_id     = @stockId
               AND i.is_completed  = true
-              AND i.date::date   >= @dateFrom
-              AND i.date::date   <= @dateTill
+              AND (i.date AT TIME ZONE 'UTC')::date >= @dateFrom::date
+              AND (i.date AT TIME ZONE 'UTC')::date <= @dateTill::date
               AND (@warehouseIds::uuid[] IS NULL OR i.warehouse_id = ANY(@warehouseIds))
-            GROUP BY i.date::date, i.invoice_type, i.warehouse_id, w.name
-            ORDER BY i.date::date
+            GROUP BY (i.date AT TIME ZONE 'UTC')::date, i.invoice_type, i.warehouse_id, w.name
+            ORDER BY (i.date AT TIME ZONE 'UTC')::date
             """;
 
         await using var conn = new NpgsqlConnection(_connectionString);

@@ -263,3 +263,5 @@ public class UniversalDateTimeOffsetConverter : JsonConverter<DateTimeOffset>
         writer.WriteStringValue(value.ToString("yyyy-MM-ddTHH:mm:ss"));
     }
 }
+
+public partial class Program { }

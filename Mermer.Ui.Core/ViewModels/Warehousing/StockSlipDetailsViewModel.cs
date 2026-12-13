@@ -236,10 +236,12 @@ public class StockSlipDetailsViewModel :
             Details.Lines.CollectionChanged -= Lines_CollectionChanged;
             Details.Lines.CollectionChanged += Lines_CollectionChanged;
 
-            // Если открыт новый документ, в пустых строках проставляем валюту шапки
-            if (string.IsNullOrEmpty(ItemId) && !string.IsNullOrEmpty(Details.DisplayCurrencyId))
+            foreach (var line in Details.Lines)
             {
-                foreach (var line in Details.Lines)
+                line.PropertyChanged -= Line_PropertyChanged;
+                line.PropertyChanged += Line_PropertyChanged;
+
+                if (string.IsNullOrEmpty(ItemId) && !string.IsNullOrEmpty(Details.DisplayCurrencyId))
                 {
                     if (string.IsNullOrEmpty(line.CurrencyId) || line.Price == 0m)
                     {
@@ -263,13 +265,40 @@ public class StockSlipDetailsViewModel :
         {
             foreach (var item in e.NewItems)
             {
-                if (item is StockSlipLine line && !string.IsNullOrEmpty(Details?.DisplayCurrencyId))
+                if (item is StockSlipLine line)
                 {
-                    // Новая строка всегда наследует валюту шапки
-                    line.CurrencyId = Details.DisplayCurrencyId;
-                    line.RaisePropertyChanged("CurrencyId");
+                    if (!string.IsNullOrEmpty(Details?.DisplayCurrencyId))
+                    {
+                        line.CurrencyId = Details.DisplayCurrencyId;
+                        line.RaisePropertyChanged("CurrencyId");
+                    }
+
+                    line.PropertyChanged -= Line_PropertyChanged;
+                    line.PropertyChanged += Line_PropertyChanged;
                 }
             }
+            RefreshSummaryRequested?.Invoke();
+        }
+        else if (e.Action == NotifyCollectionChangedAction.Remove && e.OldItems != null)
+        {
+            foreach (var item in e.OldItems)
+            {
+                if (item is StockSlipLine line)
+                    line.PropertyChanged -= Line_PropertyChanged;
+            }
+            RefreshSummaryRequested?.Invoke();
+        }
+        else if (e.Action == NotifyCollectionChangedAction.Reset)
+        {
+            RefreshSummaryRequested?.Invoke();
+        }
+    }
+
+    private void Line_PropertyChanged(object sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is "Price" or "Quantity" or "DisplayTotal" or "Total" or "CurrencyId")
+        {
+            RefreshSummaryRequested?.Invoke();
         }
     }
 
@@ -380,6 +409,10 @@ public class StockSlipDetailsViewModel :
         if (Details?.Lines != null)
         {
             Details.Lines.CollectionChanged -= Lines_CollectionChanged;
+            foreach (var line in Details.Lines)
+            {
+                line.PropertyChanged -= Line_PropertyChanged;
+            }
         }
 
         base.CleanupSubscriptions();

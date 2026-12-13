@@ -16,7 +16,7 @@ public class PartnerSlipEntity
     public string Code { get; set; } = string.Empty;
 
     [Column("date")]
-    public DateTime Date { get; set; }
+    public DateTimeOffset Date { get; set; }
 
     [Column("slip_type")]
     public string SlipType { get; set; } = string.Empty;

@@ -303,7 +303,7 @@ public class SyncBackgroundWorker : BackgroundService
                     Id = f.Id,
                     SlipNumber = f.Code ?? string.Empty,
                     SlipType = f.FundsSlipType ?? "FundsOpening",
-                    Date = f.Date,
+                    Date = f.Date.UtcDateTime,
                     UserId = f.UserId,
                     UserName = f.UserName,
                     OfficeId = f.OfficeId,
@@ -318,7 +318,7 @@ public class SyncBackgroundWorker : BackgroundService
                 {
                     Id = ft.Id,
                     SlipNumber = ft.Code ?? string.Empty,
-                    Date = ft.Date,
+                    Date = ft.Date.UtcDateTime,
                     UserId = ft.UserId,
                     UserName = ft.UserName,
                     FromDepositoryId = ft.FromDepositoryId,
@@ -332,7 +332,7 @@ public class SyncBackgroundWorker : BackgroundService
                 {
                     Id = dr.Id,
                     SlipNumber = dr.Code ?? string.Empty,
-                    Date = dr.Date,
+                    Date = dr.Date.UtcDateTime,
                     UserId = dr.UserId,
                     UserName = dr.UserName,
                     DepositoryId = dr.DepositoryId,
@@ -345,7 +345,7 @@ public class SyncBackgroundWorker : BackgroundService
                 {
                     Id = es.Id,
                     SlipNumber = es.Code ?? string.Empty,
-                    Date = es.Date,
+                    Date = es.Date.UtcDateTime,
                     UserId = es.UserId,
                     UserName = es.UserName,
                     OfficeId = es.OfficeId,
@@ -360,7 +360,7 @@ public class SyncBackgroundWorker : BackgroundService
                     Id = ps.Id,
                     SlipNumber = ps.Code ?? string.Empty,
                     SlipType = ps.SlipType ?? string.Empty,
-                    Date = ps.Date,
+                    Date = ps.Date.UtcDateTime,
                     OfficeId = ps.OfficeId,
                     UserId = ps.UserId,
                     UserName = ps.UserName,
@@ -372,7 +372,7 @@ public class SyncBackgroundWorker : BackgroundService
                 {
                     Id = pt.Id,
                     SlipNumber = pt.Code ?? string.Empty,
-                    Date = pt.Date,
+                    Date = pt.Date.UtcDateTime,
                     UserId = pt.UserId,
                     UserName = pt.UserName,
                     Description = pt.Description,

@@ -184,6 +184,7 @@ public static class InvoicesEndpoints
             if (string.IsNullOrEmpty(body)) return Results.BadRequest("Empty body");
 
             var options = new JsonSerializerOptions { PropertyNameCaseInsensitive = true };
+            options.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
             var pgInvoice = JsonSerializer.Deserialize<PgInvoice>(body, options);
             if (pgInvoice == null) return Results.BadRequest("Invalid JSON");
 

@@ -216,26 +216,26 @@ public class PgInvoicesRepository : IInvoicesRepository
             .CountAsync(ct);
     }
 
-    private static DateTime ToSafeUtcFrom(DateTime dt)
+    private static DateTimeOffset ToSafeUtcFrom(DateTime dt)
     {
         if (dt == default || dt == DateTime.MinValue || dt.Year <= 2000)
-            return new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            return new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-        return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
+        return new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
     }
 
-    private static DateTime ToSafeUtcTill(DateTime dt)
+    private static DateTimeOffset ToSafeUtcTill(DateTime dt)
     {
         if (dt == default || dt >= DateTime.MaxValue.AddDays(-2) || dt.Year >= 2099)
-            return new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+            return new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
         var safe = DateTime.SpecifyKind(dt, DateTimeKind.Utc);
         if (dt.TimeOfDay == TimeSpan.Zero)
         {
-            return safe.AddDays(1);
+            safe = safe.AddDays(1);
         }
 
-        return safe;
+        return new DateTimeOffset(safe, TimeSpan.Zero);
     }
 
     public async Task<IReadOnlyList<InvoicePaymentInfo>> GetPaymentInfoAsync(
@@ -539,8 +539,8 @@ public class PgInvoicesRepository : IInvoicesRepository
         Guid? warehouseGuid = Guid.TryParse(warehouseId, out var wg) ? wg : null;
 
         var safeTill = till >= DateTime.MaxValue.AddDays(-2)
-    ? new DateTime(2099, 1, 1, 0, 0, 0, DateTimeKind.Utc)
-    : DateTime.SpecifyKind(till.AddDays(1), DateTimeKind.Utc);
+    ? new DateTimeOffset(2099, 1, 1, 0, 0, 0, TimeSpan.Zero)
+    : new DateTimeOffset(DateTime.SpecifyKind(till.AddDays(1), DateTimeKind.Utc), TimeSpan.Zero);
 
         const string sql = """
             SELECT

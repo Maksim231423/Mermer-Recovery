@@ -112,7 +112,7 @@ public class FundsImportService
                 {
                     Id = slipId,
                     FundsSlipType = "Collection",
-                    Date = DateTime.UtcNow,
+                    Date = DateTimeOffset.UtcNow,
                     DisplayCurrencyId = fallbackCurrencyId,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
@@ -246,7 +246,7 @@ public class FundsImportService
                 slip = new ExpenseSlipEntity
                 {
                     Id = slipId,
-                    Date = DateTime.UtcNow,
+                    Date = DateTimeOffset.UtcNow,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
@@ -361,7 +361,7 @@ public class FundsImportService
                 transfer = new FundsTransferEntity
                 {
                     Id = transferId,
-                    Date = DateTime.UtcNow,
+                    Date = DateTimeOffset.UtcNow,
                     CreatedAt = DateTime.UtcNow,
                     UpdatedAt = DateTime.UtcNow
                 };
@@ -575,15 +575,15 @@ public class FundsImportService
         return false;
     }
 
-    private static bool TryGetDateTime(JsonElement body, string name, out DateTime res)
+    private static bool TryGetDateTime(JsonElement body, string name, out DateTimeOffset res)
     {
-        res = DateTime.UtcNow;
+        res = DateTimeOffset.UtcNow;
         if (TryGetPropAnywhere(body, name, out var v) && v.ValueKind == JsonValueKind.String)
         {
-            var str = v.GetString()?.Replace(" ", "+");
+            var str = v.GetString()?.Trim();
             if (DateTimeOffset.TryParse(str, CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
             {
-                res = dto.UtcDateTime;
+                res = new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
                 return true;
             }
         }

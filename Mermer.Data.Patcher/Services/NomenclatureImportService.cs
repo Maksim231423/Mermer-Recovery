@@ -1,12 +1,13 @@
-﻿using System;
+﻿using Mermer.Data.Postgres;
+using Mermer.Data.Postgres.Entities;
+using Microsoft.EntityFrameworkCore;
+using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Threading.Tasks;
-using Microsoft.EntityFrameworkCore;
-using Mermer.Data.Postgres;
-using Mermer.Data.Postgres.Entities;
 
 namespace Mermer.Data.Patcher.Services;
 
@@ -298,8 +299,8 @@ public class NomenclatureImportService
 
                 if (TryGetPropAnywhere(elem, "validFrom", out var vfProp) && vfProp.ValueKind == JsonValueKind.String)
                 {
-                    if (DateTime.TryParse(vfProp.GetString(), out var vfDate))
-                        price.ValidFrom = DateTime.SpecifyKind(vfDate, DateTimeKind.Utc);
+                    if (DateTimeOffset.TryParse(vfProp.GetString()?.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var vfDto))
+                        price.ValidFrom = DateTime.SpecifyKind(vfDto.DateTime, DateTimeKind.Utc);
                 }
             }
         }

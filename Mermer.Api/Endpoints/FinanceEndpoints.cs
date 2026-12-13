@@ -5,6 +5,7 @@ using System.Linq;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Globalization;
 using Dapper;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
@@ -105,7 +106,7 @@ public static class FinanceEndpoints
                     {
                         Id = s.Id.ToString(),
                         Code = s.Code ?? string.Empty,
-                        Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                        Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                         FundsSlipType = billTypeStr,
                         SlipType = billTypeStr,
                         BillType = billTypeInt,
@@ -225,7 +226,7 @@ public static class FinanceEndpoints
                     {
                         Id = s.Id.ToString(),
                         Code = s.Code ?? string.Empty,
-                        Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                        Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                         FundsSlipType = fundsType,
                         SlipType = fundsType,
                         BillType = fundsType,
@@ -327,14 +328,14 @@ public static class FinanceEndpoints
                 dispCurId = defCur?.Id;
             }
 
-            DateTime date = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
+            DateTimeOffset date = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
             string? dateStr = GetStringProperty(root, "date", "Date");
             if (!string.IsNullOrEmpty(dateStr))
             {
-                if (DateTimeOffset.TryParse(dateStr, out var dto))
-                    date = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
-                else if (DateTime.TryParse(dateStr, out var parsedDate))
-                    date = DateTime.SpecifyKind(parsedDate, DateTimeKind.Utc);
+                if (DateTimeOffset.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                    date = new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+                else if (DateTime.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsedDate))
+                    date = new DateTimeOffset(parsedDate, TimeSpan.Zero);
             }
 
             string rawType = GetStringProperty(root, "fundsSlipType", "FundsSlipType", "billType", "BillType", "slipType", "SlipType", "type", "Type") ?? "FundsOpening";
@@ -535,7 +536,7 @@ public static class FinanceEndpoints
             var s = await db.FundsSlips.Include(x => x.Lines).FirstOrDefaultAsync(x => x.Id == guid, ct);
             if (s == null) return Results.NotFound();
 
-            var convertions = await GetCurrencyConvertionsAsync(db, s.Date, ct);
+            var convertions = await GetCurrencyConvertionsAsync(db, s.Date.UtcDateTime, ct);
             string fundsType = "FundsOpening";
             if (!string.IsNullOrEmpty(s.FundsSlipType))
             {
@@ -550,7 +551,7 @@ public static class FinanceEndpoints
             {
                 Id = s.Id.ToString(),
                 Code = s.Code ?? string.Empty,
-                Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                 FundsSlipType = fundsType,
                 SlipType = fundsType,
                 BillType = fundsType,
@@ -697,7 +698,7 @@ public static class FinanceEndpoints
             var s = await db.FundsSlips.Include(x => x.Lines).FirstOrDefaultAsync(x => x.Id == guid, ct);
             if (s == null) return Results.NotFound();
 
-            var convertions = await GetCurrencyConvertionsAsync(db, s.Date, ct);
+            var convertions = await GetCurrencyConvertionsAsync(db, s.Date.UtcDateTime, ct);
             string billType = "Collection";
             if (!string.IsNullOrEmpty(s.FundsSlipType) && (s.FundsSlipType.Equals("Payment", StringComparison.OrdinalIgnoreCase) || s.FundsSlipType.Equals("Expense", StringComparison.OrdinalIgnoreCase)))
                 billType = "Payment";
@@ -709,7 +710,7 @@ public static class FinanceEndpoints
             {
                 Id = s.Id.ToString(),
                 Code = s.Code ?? string.Empty,
-                Date = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                Date = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                 FundsSlipType = billType,
                 SlipType = billType,
                 BillType = billType,
@@ -837,8 +838,8 @@ public static class FinanceEndpoints
             int skip = offset.GetValueOrDefault(0);
 
             var startDate = from.HasValue && from.Value.Year > 2000
-    ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
-    : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
+            ? DateTime.SpecifyKind(from.Value.DateTime, DateTimeKind.Utc)
+            : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
 
             DateTime endDate;
             if (till.HasValue && till.Value.Year < 2099)
@@ -900,7 +901,7 @@ public static class FinanceEndpoints
                 {
                     Id = t.Id.ToString(),
                     Code = t.Code ?? string.Empty,
-                    Date = t.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    Date = t.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                     Type = "FundsTransfer",
                     DepositoryId = t.FromDepositoryId?.ToString(),
                     DestinationDepositoryId = t.ToDepositoryId?.ToString(),
@@ -938,7 +939,7 @@ public static class FinanceEndpoints
             var t = await db.FundsTransfers.Include(x => x.Lines).FirstOrDefaultAsync(x => x.Id == id, ct);
             if (t == null) return Results.NotFound();
 
-            var convertions = await GetCurrencyConvertionsAsync(db, t.Date, ct);
+            var convertions = await GetCurrencyConvertionsAsync(db, t.Date.UtcDateTime, ct);
             var docCurrencyId = t.DisplayCurrencyId?.ToString() ?? (await db.Currencies.FirstOrDefaultAsync(c => c.IsDefault))?.Id.ToString();
             decimal totalSent = t.Lines != null && t.Lines.Any() ? t.Lines.Sum(l => l.Amount) : 0m;
             decimal totalReceived = t.Lines != null && t.Lines.Any() ? t.Lines.Sum(l => l.ReceivedAmount) : 0m;
@@ -948,7 +949,7 @@ public static class FinanceEndpoints
             {
                 Id = t.Id.ToString(),
                 Code = t.Code ?? string.Empty,
-                Date = t.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                Date = t.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                 Type = "FundsTransfer",
                 DepositoryId = t.FromDepositoryId?.ToString(),
                 DestinationDepositoryId = t.ToDepositoryId?.ToString(),
@@ -1006,14 +1007,14 @@ public static class FinanceEndpoints
             string? dispCurStr = GetStringProperty(root, "displayCurrencyId", "DisplayCurrencyId", "currencyId", "CurrencyId");
             Guid? dispCurId = Guid.TryParse(dispCurStr, out var pCur) ? pCur : null;
 
-            DateTime date = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
+            DateTimeOffset date = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
             string? dateStr = GetStringProperty(root, "date", "Date");
             if (!string.IsNullOrEmpty(dateStr))
             {
-                if (DateTimeOffset.TryParse(dateStr, out var dto))
-                    date = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
-                else if (DateTime.TryParse(dateStr, out var pDate))
-                    date = DateTime.SpecifyKind(pDate, DateTimeKind.Utc);
+                if (DateTimeOffset.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                    date = new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+                else if (DateTime.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var pDate))
+                    date = new DateTimeOffset(pDate, TimeSpan.Zero);
             }
 
             var tagsList = ExtractTagsFromRawJson(root);
@@ -1161,7 +1162,7 @@ public static class FinanceEndpoints
                 {
                     Id = r.Id.ToString(),
                     Code = r.Code ?? string.Empty,
-                    Date = r.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                    Date = r.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                     Type = "DailyFundsRegistery",
                     DepositoryId = r.DepositoryId?.ToString(),
                     DisplayCurrencyId = docCurrencyId,
@@ -1279,7 +1280,7 @@ public static class FinanceEndpoints
             var r = await db.DailyFundsRegisteries.Include(x => x.Lines).FirstOrDefaultAsync(x => x.Id == guid, ct);
             if (r == null) return Results.NotFound();
 
-            var convertions = await GetCurrencyConvertionsAsync(db, r.Date, ct);
+            var convertions = await GetCurrencyConvertionsAsync(db, r.Date.UtcDateTime, ct);
             var docCurrencyId = r.DisplayCurrencyId?.ToString() ?? (await db.Currencies.FirstOrDefaultAsync(c => c.IsDefault))?.Id.ToString();
             decimal total = r.Lines != null && r.Lines.Any() ? r.Lines.Sum(l => l.Amount) : 0m;
 
@@ -1287,7 +1288,7 @@ public static class FinanceEndpoints
             {
                 Id = r.Id.ToString(),
                 Code = r.Code ?? string.Empty,
-                Date = r.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                Date = r.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                 Type = "DailyFundsRegistery",
                 DepositoryId = r.DepositoryId?.ToString(),
                 DisplayCurrencyId = docCurrencyId,
@@ -1341,14 +1342,14 @@ public static class FinanceEndpoints
             string? userIdStr = GetStringProperty(root, "userId", "UserId");
             Guid? userId = Guid.TryParse(userIdStr, out var pUser) ? pUser : null;
 
-            DateTime date = DateTime.SpecifyKind(DateTime.UtcNow.Date, DateTimeKind.Utc);
+            DateTimeOffset date = new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
             string? dateStr = GetStringProperty(root, "date", "Date");
             if (!string.IsNullOrEmpty(dateStr))
             {
-                if (DateTimeOffset.TryParse(dateStr, out var dto))
-                    date = DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
-                else if (DateTime.TryParse(dateStr, out var pDate))
-                    date = DateTime.SpecifyKind(pDate, DateTimeKind.Utc);
+                if (DateTimeOffset.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var dto))
+                    date = new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
+                else if (DateTime.TryParse(dateStr.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.None, out var pDate))
+                    date = new DateTimeOffset(pDate, TimeSpan.Zero);
             }
 
             var tagsList = ExtractTagsFromRawJson(root);
@@ -1676,7 +1677,7 @@ public static class FinanceEndpoints
                 {
                     var lineCurId = line.CurrencyId ?? s.DisplayCurrencyId ?? defaultCurrencyId;
                     // Пересчитываем сумму строки в базовую валюту USD
-                    decimal baseAmount = ConvertToBaseCurrency(line.Amount, lineCurId, s.Date);
+                    decimal baseAmount = ConvertToBaseCurrency(line.Amount, lineCurId, s.Date.UtcDateTime);
 
                     bool isIncome = s.FundsSlipType == "Collection" || s.FundsSlipType == "FundsOpening" || s.FundsSlipType == "FundsRevisionExceed";
                     decimal income = isIncome ? baseAmount : 0m;
@@ -1686,7 +1687,7 @@ public static class FinanceEndpoints
                     {
                         TransactionId = s.Id.ToString(),
                         TransactionCode = s.Code ?? "",
-                        TransactionDate = s.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                        TransactionDate = s.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                         TransactionType = s.FundsSlipType,
                         TransactionUserId = s.UserId?.ToString(),
                         TransactionUserName = s.UserName,
@@ -1731,13 +1732,13 @@ public static class FinanceEndpoints
                         : string.Empty;
 
                     var lineCurId = line.CurrencyId ?? e.DisplayCurrencyId ?? defaultCurrencyId;
-                    decimal baseAmount = ConvertToBaseCurrency(line.Amount, lineCurId, e.Date);
+                    decimal baseAmount = ConvertToBaseCurrency(line.Amount, lineCurId, e.Date.UtcDateTime);
 
                     actions.Add(new
                     {
                         TransactionId = e.Id.ToString(),
                         TransactionCode = e.Code ?? "",
-                        TransactionDate = e.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                        TransactionDate = e.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                         TransactionType = "ExpenseSlip",
                         TransactionUserId = e.UserId?.ToString(),
                         TransactionUserName = e.UserName,
@@ -1790,8 +1791,8 @@ public static class FinanceEndpoints
                 foreach (var line in t.Lines ?? Enumerable.Empty<FundsTransferLineEntity>())
                 {
                     var lineCurId = line.CurrencyId ?? t.DisplayCurrencyId ?? defaultCurrencyId;
-                    decimal baseSent = ConvertToBaseCurrency(line.Amount, lineCurId, t.Date);
-                    decimal baseReceived = ConvertToBaseCurrency(line.ReceivedAmount, lineCurId, t.Date);
+                    decimal baseSent = ConvertToBaseCurrency(line.Amount, lineCurId, t.Date.UtcDateTime);
+                    decimal baseReceived = ConvertToBaseCurrency(line.ReceivedAmount, lineCurId, t.Date.UtcDateTime);
 
                     if (!depGuids.Any() || (t.FromDepositoryId.HasValue && depGuids.Contains(t.FromDepositoryId.Value)))
                     {
@@ -1799,7 +1800,7 @@ public static class FinanceEndpoints
                         {
                             TransactionId = t.Id.ToString(),
                             TransactionCode = t.Code ?? "",
-                            TransactionDate = t.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                            TransactionDate = t.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                             TransactionType = "FundsTransferSource",
                             TransactionUserId = (string?)null,
                             TransactionUserName = t.UserName,
@@ -1827,7 +1828,7 @@ public static class FinanceEndpoints
                         {
                             TransactionId = t.Id.ToString(),
                             TransactionCode = t.Code ?? "",
-                            TransactionDate = t.Date.ToString("yyyy-MM-ddTHH:mm:ss"),
+                            TransactionDate = t.Date.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"),
                             TransactionType = "FundsTransferDestination",
                             TransactionUserId = (string?)null,
                             TransactionUserName = t.UserName,
@@ -1987,13 +1988,13 @@ public static class FinanceEndpoints
         {
             bool isAllTime = !from.HasValue || from.Value.Year <= 2000;
 
-            DateTime start = !isAllTime
-                ? DateTime.SpecifyKind(from!.Value.DateTime.Date, DateTimeKind.Utc)
-                : DateTime.SpecifyKind(new DateTime(2000, 1, 1), DateTimeKind.Utc);
+            DateTimeOffset start = !isAllTime
+                ? new DateTimeOffset(from!.Value.DateTime.Date, TimeSpan.Zero)
+                : new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
 
-            DateTime end = till.HasValue && till.Value.Year < 2099
-                ? DateTime.SpecifyKind(till.Value.DateTime.Date.AddDays(1), DateTimeKind.Utc)
-                : DateTime.SpecifyKind(new DateTime(2099, 12, 31), DateTimeKind.Utc);
+            DateTimeOffset end = till.HasValue && till.Value.Year < 2099
+                ? new DateTimeOffset(till.Value.DateTime.Date.AddDays(1), TimeSpan.Zero)
+                : new DateTimeOffset(2099, 12, 31, 0, 0, 0, TimeSpan.Zero);
 
             var depGuids = new List<Guid>();
             if (!string.IsNullOrEmpty(depositoryId) && depositoryId != "null" && Guid.TryParse(depositoryId, out var parsedDep) && parsedDep != Guid.Empty)
@@ -2145,9 +2146,9 @@ public static class FinanceEndpoints
 
         balancesGroup.MapGet("/todate", async (string? depositoryId, DateTimeOffset? date, MermerDbContext db, CancellationToken ct) =>
         {
-            DateTime targetDate = date.HasValue
-                ? DateTime.SpecifyKind(date.Value.DateTime, DateTimeKind.Utc)
-                : DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Utc);
+            DateTimeOffset targetDate = date.HasValue
+                ? new DateTimeOffset(date.Value.DateTime, TimeSpan.Zero)
+                : new DateTimeOffset(DateTime.UtcNow, TimeSpan.Zero);
 
             Guid depGuid = Guid.Empty;
             if (!string.IsNullOrEmpty(depositoryId) && Guid.TryParse(depositoryId, out var parsedGuid) && parsedGuid != Guid.Empty)

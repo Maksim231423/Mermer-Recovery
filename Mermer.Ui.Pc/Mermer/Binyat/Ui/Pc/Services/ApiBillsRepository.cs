@@ -163,6 +163,13 @@ public class ApiBillsRepository : IRepositoryWithFacets<Bill>, IRepository<Bill>
     {
         if (entity == null) throw new Exception("Cannot save an empty Bill entity.");
 
+        // Жестко фиксируем настенное время (Kind = Unspecified), чтобы RestClient
+        // сериализовал дату как "2026-12-10T18:30:00" без Z и без +05:00
+        if (entity.Date != default)
+        {
+            entity.Date = DateTime.SpecifyKind(entity.Date, DateTimeKind.Unspecified);
+        }
+
         bool isNew = string.IsNullOrEmpty(entity.Id) || entity.Id == Guid.Empty.ToString();
         if (isNew) entity.Id = Guid.NewGuid().ToString();
 
