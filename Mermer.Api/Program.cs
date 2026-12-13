@@ -72,7 +72,7 @@ builder.Services.Configure<Microsoft.AspNetCore.Http.Json.JsonOptions>(o =>
 builder.Services.Configure<SyncOptions>(builder.Configuration.GetSection(SyncOptions.SectionName));
 builder.Services.AddHttpClient("VdsSyncClient", client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(15);
+    client.Timeout = TimeSpan.FromSeconds(120);
 });
 
 builder.Services.AddScoped<IStockBalanceCalculator, StockBalanceCalculator>();
@@ -151,22 +151,38 @@ using (var scope = app.Services.CreateScope())
         Console.ResetColor();
     }
 
-    // ВЫЗЫВАЕТСЯ ВСЕГДА, НЕЗАВИСИМО ОТ РЕЗУЛЬТАТА МИГРАЦИЙ:
-    try
+    // Привязка default-записей к одному клиенту выполняется ТОЛЬКО в Edge-режиме (на локальной кассе).
+    // В Cloud-режиме (VDS) работают несколько тенантов одновременно — глобальная миграция отключена.
+    var isCloudMode = string.Equals(
+        builder.Configuration[$"{SyncOptions.SectionName}:Role"],
+        "Cloud",
+        StringComparison.OrdinalIgnoreCase);
+
+    if (!isCloudMode)
     {
-        await MermerDbContext.EnsureClientTenantMigratedAsync(dbContext);
-        Console.ForegroundColor = ConsoleColor.Green;
-        Console.WriteLine($"[DB] Активный тенант успешно установлен: '{MermerDbContext.CurrentClientId}'");
-        Console.ResetColor();
+        try
+        {
+            await MermerDbContext.EnsureClientTenantMigratedAsync(dbContext);
+            Console.ForegroundColor = ConsoleColor.Green;
+            Console.WriteLine($"[DB] Активный тенант успешно установлен: '{MermerDbContext.CurrentClientId}'");
+            Console.ResetColor();
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[DB] Ошибка привязки тенанта: {ex.Message}");
+        }
     }
-    catch (Exception ex)
+    else
     {
-        Console.WriteLine($"[DB] Ошибка привязки тенанта: {ex.Message}");
+        Console.ForegroundColor = ConsoleColor.Cyan;
+        Console.WriteLine("[DB] Cloud mode active: глобальная привязка client_id отключена (мультитенантный режим).");
+        Console.ResetColor();
     }
 }
 
 app.UseCors();
 app.UseMiddleware<ServerLicenseMiddleware>();
+app.UseMiddleware<TenantContextMiddleware>();
 
 app.UseSwagger(c =>
 {
@@ -216,20 +232,21 @@ app.MapOfficeEndpoints();
 app.MapWarehouseEndpoints();
 app.MapSystemEndpoints();
 
-
 app.Run();
 
 /// <summary>
-/// Конвертер DateTime: отдает строку без сдвигов и смещений
+/// Конвертер DateTime: сохраняет настенное время без сдвигов часового пояса
 /// </summary>
 public class UniversalDateTimeConverter : JsonConverter<DateTime>
 {
     public override DateTime Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
+        if (reader.TryGetDateTimeOffset(out var dto))
+            return DateTime.SpecifyKind(dto.DateTime, DateTimeKind.Utc);
+
         if (reader.TryGetDateTime(out var dt))
-        {
             return DateTime.SpecifyKind(dt, DateTimeKind.Utc);
-        }
+
         return DateTime.UtcNow;
     }
 
@@ -240,27 +257,24 @@ public class UniversalDateTimeConverter : JsonConverter<DateTime>
 }
 
 /// <summary>
-/// Конвертер DateTimeOffset: отдает точное время без локальных искажений
+/// Конвертер DateTimeOffset: сохраняет исходные часы и минуты с нулевым смещением (+00:00)
 /// </summary>
 public class UniversalDateTimeOffsetConverter : JsonConverter<DateTimeOffset>
 {
     public override DateTimeOffset Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        if (reader.TryGetDateTime(out var dt))
-        {
-            return new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
-        }
         if (reader.TryGetDateTimeOffset(out var dto))
-        {
-            // Сохраняем исходные часы и минуты, обнуляя смещение
             return new DateTimeOffset(dto.DateTime, TimeSpan.Zero);
-        }
+
+        if (reader.TryGetDateTime(out var dt))
+            return new DateTimeOffset(DateTime.SpecifyKind(dt, DateTimeKind.Utc), TimeSpan.Zero);
+
         return DateTimeOffset.UtcNow;
     }
 
     public override void Write(Utf8JsonWriter writer, DateTimeOffset value, JsonSerializerOptions options)
     {
-        writer.WriteStringValue(value.ToString("yyyy-MM-ddTHH:mm:ss"));
+        writer.WriteStringValue(value.UtcDateTime.ToString("yyyy-MM-ddTHH:mm:ss"));
     }
 }
 

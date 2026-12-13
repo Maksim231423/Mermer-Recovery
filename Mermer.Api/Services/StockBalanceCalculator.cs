@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -12,6 +13,7 @@ namespace Mermer.Api.Services;
 public interface IStockBalanceCalculator
 {
     Task RecalculateAllBalancesAsync(CancellationToken cancellationToken = default);
+    Task RecalculateForClientAsync(string clientId, CancellationToken cancellationToken = default);
 }
 
 public class StockBalanceCalculator : IStockBalanceCalculator
@@ -27,114 +29,182 @@ public class StockBalanceCalculator : IStockBalanceCalculator
 
     public async Task RecalculateAllBalancesAsync(CancellationToken cancellationToken = default)
     {
-        var now = DateTimeOffset.UtcNow;
+        var clientIds = await _dbContext.Invoices
+            .AsNoTracking()
+            .Select(i => EF.Property<string>(i, "ClientId"))
+            .Union(_dbContext.StockSlips.AsNoTracking().Select(s => EF.Property<string>(s, "ClientId")))
+            .Union(_dbContext.StockTransfers.AsNoTracking().Select(t => EF.Property<string>(t, "ClientId")))
+            .Distinct()
+            .ToListAsync(cancellationToken);
 
-        // 1. Агрегация прихода и расхода из накладных (Invoices)
+        foreach (var clientId in clientIds)
+        {
+            await RecalculateForClientAsync(clientId, cancellationToken);
+        }
+    }
+
+    public async Task RecalculateForClientAsync(string clientId, CancellationToken cancellationToken = default)
+    {
+        var targetClient = string.IsNullOrWhiteSpace(clientId) ? "default" : clientId.Trim();
+        _dbContext.ScopedClientId = targetClient;
+
+        // 1. Накладные конкретного клиента
         var invoiceMovements = await _dbContext.InvoiceLines
             .AsNoTracking()
-            .Where(l => l.Invoice != null && l.Invoice.WarehouseId.HasValue && l.Invoice.IsCompleted && !l.Invoice.IsDisabled)
-            .GroupBy(l => new
-            {
-                WarehouseId = l.Invoice.WarehouseId!.Value,
-                StockId = l.StockId ?? Guid.Empty,
-                Type = l.Invoice.InvoiceType
-            })
-            .Select(g => new
-            {
-                g.Key.WarehouseId,
-                g.Key.StockId,
-                g.Key.Type,
-                TotalQty = g.Sum(x => x.Quantity)
-            })
+            .Where(l => l.Invoice != null
+                     && EF.Property<string>(l.Invoice, "ClientId") == targetClient
+                     && l.Invoice.IsCompleted
+                     && !l.Invoice.IsDisabled
+                     && l.Invoice.WarehouseId.HasValue
+                     && l.StockId.HasValue)
+            .Select(l => new MovementRecord(
+                l.Invoice!.WarehouseId!.Value,
+                l.StockId!.Value,
+                l.Quantity,
+                IsIncomeInvoice(l.Invoice.InvoiceType)
+            ))
             .ToListAsync(cancellationToken);
 
-        // 2. Агрегация прихода и расхода из складских актов (StockSlips)
-        var slipMovements = await _dbContext.StockSlipLines
+        // 2. Складские ордера конкретного клиента
+        var rawSlips = await _dbContext.StockSlipLines
             .AsNoTracking()
-            .Where(sl => sl.StockSlip != null && sl.StockSlip.WarehouseId.HasValue && sl.StockSlip.IsCompleted)
-            .GroupBy(sl => new
+            .Where(l => l.StockSlip != null
+                     && EF.Property<string>(l.StockSlip, "ClientId") == targetClient
+                     && l.StockSlip.IsCompleted
+                     && l.StockSlip.WarehouseId.HasValue
+                     && l.StockId.HasValue)
+            .Select(l => new
             {
-                WarehouseId = sl.StockSlip.WarehouseId!.Value,
-                StockId = sl.StockId ?? Guid.Empty,
-                sl.StockSlip.SlipType
-            })
-            .Select(g => new
-            {
-                g.Key.WarehouseId,
-                g.Key.StockId,
-                g.Key.SlipType,
-                TotalQty = g.Sum(x => x.Quantity)
+                WarehouseId = l.StockSlip!.WarehouseId!.Value,
+                StockId = l.StockId!.Value,
+                Quantity = l.Quantity,
+                SlipType = l.StockSlip.SlipType ?? "StockOpening",
+                IsStockIncome = l.StockSlip.IsStockIncome
             })
             .ToListAsync(cancellationToken);
 
-        // 3. Объединяем уникальные пары (Склад, Товар)
-        var allKeys = invoiceMovements
-            .Select(m => (m.WarehouseId, m.StockId))
-            .Union(slipMovements.Select(s => (s.WarehouseId, s.StockId)))
-            .Where(k => k.StockId != Guid.Empty)
-            .Distinct()
-            .ToList();
+        var slipMovements = rawSlips.Select(s => new MovementRecord(
+            s.WarehouseId,
+            s.StockId,
+            s.Quantity,
+            IsIncomeSlip(s.SlipType, s.IsStockIncome)
+        )).ToList();
 
-        foreach (var key in allKeys)
+        // 3. Перемещения конкретного клиента
+        var rawTransfers = await _dbContext.StockTransferLines
+            .AsNoTracking()
+            .Where(t => t.StockTransfer != null
+                     && EF.Property<string>(t.StockTransfer, "ClientId") == targetClient
+                     && t.StockTransfer.IsCompleted
+                     && !t.StockTransfer.IsDisabled
+                     && t.StockId.HasValue)
+            .Select(t => new
+            {
+                SrcWh = t.StockTransfer!.WarehouseId,
+                DstWh = t.StockTransfer.DestinationWarehouseId,
+                StockId = t.StockId!.Value,
+                t.Quantity,
+                t.ReceivedQuantity
+            })
+            .ToListAsync(cancellationToken);
+
+        var transferMovements = new List<MovementRecord>(rawTransfers.Count * 2);
+        foreach (var t in rawTransfers)
         {
-            decimal income = 0;
-            decimal expense = 0;
-
-            // Расчет по накладным
-            var invGroup = invoiceMovements.Where(x => x.WarehouseId == key.WarehouseId && x.StockId == key.StockId);
-            foreach (var inv in invGroup)
+            if (t.SrcWh.HasValue)
             {
-                if (string.Equals(inv.Type, "Purchase", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(inv.Type, "SalesReturn", StringComparison.OrdinalIgnoreCase))
-                {
-                    income += inv.TotalQty;
-                }
-                else if (string.Equals(inv.Type, "Sales", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(inv.Type, "Sale", StringComparison.OrdinalIgnoreCase) ||
-                         string.Equals(inv.Type, "PurchaseReturn", StringComparison.OrdinalIgnoreCase))
-                {
-                    expense += inv.TotalQty;
-                }
+                transferMovements.Add(new MovementRecord(t.SrcWh.Value, t.StockId, t.Quantity, IsIncome: false));
             }
-
-            // Расчет по складским актам
-            var slipGroup = slipMovements.Where(x => x.WarehouseId == key.WarehouseId && x.StockId == key.StockId);
-            foreach (var slip in slipGroup)
+            if (t.DstWh.HasValue)
             {
-                if (string.Equals(slip.SlipType, "Incoming", StringComparison.OrdinalIgnoreCase))
-                {
-                    income += slip.TotalQty;
-                }
-                else
-                {
-                    expense += slip.TotalQty;
-                }
-            }
-
-            // Обновляем запись в stock_balances (без указания ClientId, его проставит SaveChangesAsync)
-            var balanceEntity = await _dbContext.StockBalances
-                .FirstOrDefaultAsync(b => b.WarehouseId == key.WarehouseId && b.StockId == key.StockId, cancellationToken);
-
-            if (balanceEntity == null)
-            {
-                _dbContext.StockBalances.Add(new StockBalanceEntity
-                {
-                    WarehouseId = key.WarehouseId,
-                    StockId = key.StockId,
-                    Income = income,
-                    Expense = expense,
-                    UpdatedAt = now
-                });
-            }
-            else
-            {
-                balanceEntity.Income = income;
-                balanceEntity.Expense = expense;
-                balanceEntity.UpdatedAt = now;
+                var recQty = t.ReceivedQuantity > 0 ? t.ReceivedQuantity : t.Quantity;
+                transferMovements.Add(new MovementRecord(t.DstWh.Value, t.StockId, recQty, IsIncome: true));
             }
         }
 
-        await _dbContext.SaveChangesAsync(cancellationToken);
-        _logger.LogInformation("Фактический пересчет остатков завершен: обновлено позиций — {Count}.", allKeys.Count);
+        // 4. Агрегация по (Склад + Товар)
+        var now = DateTimeOffset.UtcNow;
+        var aggregatedBalances = invoiceMovements
+            .Concat(slipMovements)
+            .Concat(transferMovements)
+            .GroupBy(m => new { m.WarehouseId, m.StockId })
+            .Select(g => new StockBalanceEntity
+            {
+                WarehouseId = g.Key.WarehouseId,
+                StockId = g.Key.StockId,
+                Income = g.Where(x => x.IsIncome).Sum(x => x.Amount),
+                Expense = g.Where(x => !x.IsIncome).Sum(x => x.Amount),
+                UpdatedAt = now
+            })
+            .ToList();
+
+        // 5. Изолированная перезапись только строк данного client_id
+        _dbContext.ChangeTracker.Clear();
+
+        await using var transaction = await _dbContext.Database.BeginTransactionAsync(cancellationToken);
+        try
+        {
+            await _dbContext.Database.ExecuteSqlRawAsync(
+                "SELECT pg_advisory_xact_lock(hashtext({0}));",
+                new object[] { $"stock_balances:{targetClient}" },
+                cancellationToken);
+
+            await _dbContext.Database.ExecuteSqlRawAsync(
+                "DELETE FROM stock_balances WHERE client_id = {0};",
+                new object[] { targetClient },
+                cancellationToken);
+
+            if (aggregatedBalances.Count > 0)
+            {
+                await _dbContext.StockBalances.AddRangeAsync(aggregatedBalances, cancellationToken);
+                foreach (var item in aggregatedBalances)
+                {
+                    _dbContext.Entry(item).Property("ClientId").CurrentValue = targetClient;
+                }
+                await _dbContext.SaveChangesAsync(cancellationToken);
+            }
+
+            await transaction.CommitAsync(cancellationToken);
+            _dbContext.ChangeTracker.Clear();
+
+            _logger.LogInformation(
+                "Пересчет остатков для клиента '{ClientId}' завершен: позиций — {Count}.",
+                targetClient,
+                aggregatedBalances.Count);
+        }
+        catch
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            throw;
+        }
     }
+
+    private static bool IsIncomeInvoice(string? invoiceType)
+    {
+        if (string.IsNullOrWhiteSpace(invoiceType)) return false;
+
+        return invoiceType.Equals("Purchase", StringComparison.OrdinalIgnoreCase) ||
+               invoiceType.Equals("SalesReturn", StringComparison.OrdinalIgnoreCase) ||
+               invoiceType.Equals("Opening", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsIncomeSlip(string? slipType, bool isStockIncome)
+    {
+        if (!string.IsNullOrWhiteSpace(slipType))
+        {
+            if (slipType.Equals("StockOpening", StringComparison.OrdinalIgnoreCase) ||
+                slipType.Equals("RevisionExceed", StringComparison.OrdinalIgnoreCase) ||
+                slipType.Equals("Incoming", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (slipType.Equals("StockSpoilage", StringComparison.OrdinalIgnoreCase) ||
+                slipType.Equals("StockUsage", StringComparison.OrdinalIgnoreCase) ||
+                slipType.Equals("RevisionDeficit", StringComparison.OrdinalIgnoreCase))
+                return false;
+        }
+
+        return isStockIncome;
+    }
+
+    private record MovementRecord(Guid WarehouseId, Guid StockId, decimal Amount, bool IsIncome);
 }

@@ -7,6 +7,8 @@ using System.Text;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Linq.Expressions;
+using System.Reflection;
 
 namespace Mermer.Data.Postgres;
 
@@ -20,6 +22,16 @@ namespace Mermer.Data.Postgres;
 public class MermerDbContext : DbContext
 {
     public static string CurrentClientId { get; set; } = "default";
+
+    public string? ScopedClientId { get; set; }
+    public bool EnforceTenantFilter { get; set; } = false;
+
+    public string EffectiveClientId =>
+        !string.IsNullOrWhiteSpace(ScopedClientId) && !ScopedClientId.Equals("default", StringComparison.OrdinalIgnoreCase)
+            ? ScopedClientId
+            : (!string.IsNullOrWhiteSpace(CurrentClientId) && !CurrentClientId.Equals("default", StringComparison.OrdinalIgnoreCase)
+                ? CurrentClientId
+                : "default");
     public MermerDbContext(DbContextOptions<MermerDbContext> options) : base(options) { }
 
     // ── Reference Tables ──
@@ -1050,17 +1062,41 @@ public class MermerDbContext : DbContext
                         .IsRequired();
                 }
             }
+            // 3. Глобальный фильтр тенантов (активен в Cloud-режиме при EnforceTenantFilter == true)
+            if (clrType != typeof(LicenseEntity))
+            {
+                ApplyTenantQueryFilter(modelBuilder, clrType);
+            }
         }
     }
 
+    private void ApplyTenantQueryFilter(ModelBuilder modelBuilder, Type clrType)
+    {
+        var parameter = Expression.Parameter(clrType, "e");
+
+        var efPropertyMethod = typeof(EF)
+            .GetMethod(nameof(EF.Property), BindingFlags.Static | BindingFlags.Public)!
+            .MakeGenericMethod(typeof(string));
+
+        var clientIdExpr = Expression.Call(efPropertyMethod, parameter, Expression.Constant("ClientId"));
+
+        var contextExpr = Expression.Constant(this);
+        var enforceExpr = Expression.Property(contextExpr, nameof(EnforceTenantFilter));
+        var effectiveClientExpr = Expression.Property(contextExpr, nameof(EffectiveClientId));
+
+        // !this.EnforceTenantFilter || EF.Property<string>(e, "ClientId") == this.EffectiveClientId
+        var body = Expression.OrElse(
+            Expression.Not(enforceExpr),
+            Expression.Equal(clientIdExpr, effectiveClientExpr));
+
+        modelBuilder.Entity(clrType).HasQueryFilter(Expression.Lambda(body, parameter));
+    }
     public override Task<int> SaveChangesAsync(CancellationToken cancellationToken = default)
     {
         var nowOffset = DateTimeOffset.UtcNow;
         var nowUtc = DateTime.UtcNow;
 
-        var currentTenant = !string.IsNullOrWhiteSpace(CurrentClientId) && CurrentClientId != "default"
-            ? CurrentClientId
-            : "default";
+        var currentTenant = EffectiveClientId;
 
         var addedEntries = ChangeTracker.Entries()
             .Where(e => e.State == EntityState.Added)
@@ -1131,12 +1167,17 @@ public class MermerDbContext : DbContext
                 var parent = FundsSlips.Local.FirstOrDefault(p => p.Id == parentId);
                 if (parent != null)
                 {
-                    Entry(parent).Property("IsSynced").CurrentValue = false;
-                    Entry(parent).Property("UpdatedAt").CurrentValue = nowUtc;
+                    var parentEntry = Entry(parent);
+                    bool explicitlySynced = parentEntry.Property("IsSynced").IsModified &&
+                                            parentEntry.Property("IsSynced").CurrentValue is true;
+                    if (!explicitlySynced)
+                    {
+                        parentEntry.Property("IsSynced").CurrentValue = false;
+                        parentEntry.Property("UpdatedAt").CurrentValue = nowUtc;
+                    }
                 }
             }
         }
-
         var invoiceLineEntries = ChangeTracker.Entries<InvoiceLineEntity>()
             .Where(e => e.State == EntityState.Added || e.State == EntityState.Modified || e.State == EntityState.Deleted)
             .ToList();
@@ -1152,8 +1193,41 @@ public class MermerDbContext : DbContext
                 var parent = Invoices.Local.FirstOrDefault(p => p.Id == parentId);
                 if (parent != null)
                 {
-                    Entry(parent).Property("IsSynced").CurrentValue = false;
-                    parent.UpdatedAt = nowOffset;
+                    var parentEntry = Entry(parent);
+                    bool explicitlySynced = parentEntry.Property("IsSynced").IsModified &&
+                                            parentEntry.Property("IsSynced").CurrentValue is true;
+                    if (!explicitlySynced)
+                    {
+                        parentEntry.Property("IsSynced").CurrentValue = false;
+                        parent.UpdatedAt = nowOffset;
+                    }
+                }
+            }
+        }
+
+        var revisionLineEntries = ChangeTracker.Entries<StockRevisionLineEntity>()
+    .Where(e => e.State == EntityState.Added || e.State == EntityState.Modified || e.State == EntityState.Deleted)
+    .ToList();
+
+        foreach (var lineEntry in revisionLineEntries)
+        {
+            var parentId = lineEntry.State == EntityState.Deleted
+                ? lineEntry.OriginalValues.GetValue<Guid>("StockRevisionId")
+                : lineEntry.Entity.StockRevisionId;
+
+            if (parentId != Guid.Empty)
+            {
+                var parent = StockRevisions.Local.FirstOrDefault(p => p.Id == parentId);
+                if (parent != null)
+                {
+                    var parentEntry = Entry(parent);
+                    bool explicitlySynced = parentEntry.Property("IsSynced").IsModified &&
+                                            parentEntry.Property("IsSynced").CurrentValue is true;
+                    if (!explicitlySynced)
+                    {
+                        parentEntry.Property("IsSynced").CurrentValue = false;
+                        parent.UpdatedAt = nowOffset;
+                    }
                 }
             }
         }

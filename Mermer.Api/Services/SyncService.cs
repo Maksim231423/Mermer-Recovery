@@ -87,7 +87,7 @@ public class SyncService : ISyncService
     public async Task<SyncPullResponseDto> ProcessPullAsync(string? clientId = null, CancellationToken cancellationToken = default)
     {
         var targetClientId = await ResolveEffectiveClientIdAsync(clientId, cancellationToken);
-        MermerDbContext.CurrentClientId = targetClientId;
+        _dbContext.ScopedClientId = targetClientId;
 
         return new SyncPullResponseDto
         {
@@ -159,12 +159,24 @@ public class SyncService : ISyncService
         };
     }
 
+    private static DateTimeOffset ToZeroOffset(DateTime dt) =>
+    new DateTimeOffset(dt.Year, dt.Month, dt.Day, dt.Hour, dt.Minute, dt.Second, dt.Millisecond, TimeSpan.Zero);
+
+    private void MarkSynced(object entity, string targetClientId)
+    {
+        var entry = _dbContext.Entry(entity);
+        entry.Property("ClientId").CurrentValue = targetClientId;
+        var syncProp = entry.Property("IsSynced");
+        syncProp.CurrentValue = true;
+        syncProp.IsModified = true;
+    }
+
     public async Task<SyncPushResponseDto> ProcessPushAsync(SyncPushRequestDto request, CancellationToken cancellationToken = default)
     {
         if (request == null) throw new Exception("Sync push request payload cannot be empty.");
 
         var targetClientId = await ResolveEffectiveClientIdAsync(request.ClientId, cancellationToken);
-        MermerDbContext.CurrentClientId = targetClientId;
+        _dbContext.ScopedClientId = targetClientId;
 
         var response = new SyncPushResponseDto();
         var strategy = _dbContext.Database.CreateExecutionStrategy();
@@ -176,6 +188,57 @@ public class SyncService : ISyncService
             {
                 var now = DateTimeOffset.UtcNow;
 
+                // 0. КОНТРАГЕНТЫ (PARTNERS) — ВСЕГДА ПЕРВЫМИ ДЛЯ СОХРАНЕНИЯ FK
+                if (request.Partners != null && request.Partners.Any())
+                {
+                    foreach (var pDto in request.Partners)
+                    {
+                        var partner = await _dbContext.Partners.FirstOrDefaultAsync(p => p.Id == pDto.Id, cancellationToken);
+                        if (partner == null)
+                        {
+                            partner = new PartnerEntity
+                            {
+                                Id = pDto.Id,
+                                Code = pDto.Code,
+                                Name = pDto.Name,
+                                Phone = pDto.Phone,
+                                Address = pDto.Address,
+                                Group = pDto.Group,
+                                CreditLimit = pDto.CreditLimit,
+                                Tags = pDto.Tags,
+                                Description = pDto.Description,
+                                Rating = pDto.Rating,
+                                CurrencyId = pDto.CurrencyId,
+                                IsDisabled = pDto.IsDisabled,
+                                CreatedAt = now,
+                                UpdatedAt = now
+                            };
+                            _dbContext.Partners.Add(partner);
+                        }
+                        else
+                        {
+                            partner.Code = pDto.Code;
+                            partner.Name = pDto.Name;
+                            partner.Phone = pDto.Phone;
+                            partner.Address = pDto.Address;
+                            partner.Group = pDto.Group;
+                            partner.CreditLimit = pDto.CreditLimit;
+                            partner.Tags = pDto.Tags;
+                            partner.Description = pDto.Description;
+                            partner.Rating = pDto.Rating;
+                            partner.CurrencyId = pDto.CurrencyId;
+                            partner.IsDisabled = pDto.IsDisabled;
+                            partner.UpdatedAt = now;
+                        }
+
+                        MarkSynced(partner, targetClientId);
+                        response.ProcessedPartnersCount++;
+                    }
+
+                    // Фиксируем партнёров в транзакции до вставки документов
+                    await _dbContext.SaveChangesAsync(cancellationToken);
+                }
+
                 // 1. НАКЛАДНЫЕ (INVOICES)
                 if (request.Invoices != null && request.Invoices.Any())
                 {
@@ -184,39 +247,154 @@ public class SyncService : ISyncService
                         var inv = await _dbContext.Invoices.FirstOrDefaultAsync(i => i.Id == invDto.Id, cancellationToken);
                         if (inv == null)
                         {
-                            inv = new InvoiceEntity { Id = invDto.Id, Code = invDto.InvoiceNumber, InvoiceType = invDto.InvoiceType, Date = invDto.Date, UserId = invDto.ClientId, WarehouseId = invDto.WarehouseId, Description = invDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now, UpdatedAt = now };
+                            inv = new InvoiceEntity
+                            {
+                                Id = invDto.Id,
+                                Code = invDto.InvoiceNumber,
+                                InvoiceType = invDto.InvoiceType,
+                                Date = ToZeroOffset(invDto.Date),
+                                DueDate = invDto.DueDate.HasValue ? ToZeroOffset(invDto.DueDate.Value) : null,
+                                UserId = invDto.ClientId,
+                                UserName = invDto.UserName,
+                                OfficeId = invDto.OfficeId,
+                                WarehouseId = invDto.WarehouseId,
+                                DepositoryId = invDto.DepositoryId,
+                                PartnerId = invDto.PartnerId,
+                                DisplayCurrencyId = invDto.DisplayCurrencyId,
+                                StockPriceGroup = invDto.StockPriceGroup,
+                                DebitCreditLeftAmount = invDto.DebitCreditLeftAmount,
+                                IsCompleted = invDto.IsCompleted,
+                                IsDisabled = invDto.IsDisabled,
+                                Group = invDto.Group,
+                                Tags = invDto.Tags,
+                                Description = invDto.Description,
+                                CreatedAt = now,
+                                UpdatedAt = now
+                            };
                             _dbContext.Invoices.Add(inv);
                         }
                         else
                         {
-                            inv.Code = invDto.InvoiceNumber; inv.InvoiceType = invDto.InvoiceType; inv.Date = invDto.Date; inv.UserId = invDto.ClientId; inv.WarehouseId = invDto.WarehouseId; inv.Description = invDto.Description; inv.UpdatedAt = now;
+                            inv.Code = invDto.InvoiceNumber;
+                            inv.InvoiceType = invDto.InvoiceType;
+                            inv.Date = ToZeroOffset(invDto.Date);
+                            inv.DueDate = invDto.DueDate.HasValue ? ToZeroOffset(invDto.DueDate.Value) : null;
+                            inv.UserId = invDto.ClientId;
+                            inv.UserName = invDto.UserName;
+                            inv.OfficeId = invDto.OfficeId;
+                            inv.WarehouseId = invDto.WarehouseId;
+                            inv.DepositoryId = invDto.DepositoryId;
+                            inv.PartnerId = invDto.PartnerId;
+                            inv.DisplayCurrencyId = invDto.DisplayCurrencyId;
+                            inv.StockPriceGroup = invDto.StockPriceGroup;
+                            inv.DebitCreditLeftAmount = invDto.DebitCreditLeftAmount;
+                            inv.IsCompleted = invDto.IsCompleted;
+                            inv.IsDisabled = invDto.IsDisabled;
+                            inv.Group = invDto.Group;
+                            inv.Tags = invDto.Tags;
+                            inv.Description = invDto.Description;
+                            inv.UpdatedAt = now;
+
                             await _dbContext.InvoiceLines.Where(l => l.InvoiceId == inv.Id).ExecuteDeleteAsync(cancellationToken);
                             await _dbContext.InvoicePayments.Where(p => p.InvoiceId == inv.Id).ExecuteDeleteAsync(cancellationToken);
                             await _dbContext.InvoiceDiscounts.Where(d => d.InvoiceId == inv.Id).ExecuteDeleteAsync(cancellationToken);
+                            await _dbContext.InvoiceOverheads.Where(o => o.InvoiceId == inv.Id).ExecuteDeleteAsync(cancellationToken);
+                            await _dbContext.InvoiceCurrencyConvertions.Where(c => c.InvoiceId == inv.Id).ExecuteDeleteAsync(cancellationToken);
+                            await _dbContext.InvoiceStockUnitConvertions.Where(u => u.InvoiceId == inv.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(inv).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(inv).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(inv, targetClientId);
 
-                        if (invDto.Lines != null)
+                        if (invDto.Lines != null && invDto.Lines.Any())
                         {
-                            var lines = invDto.Lines.Select((l, idx) => new InvoiceLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, InvoiceId = inv.Id, StockId = l.ProductId, Quantity = l.Quantity, Price = l.UnitPrice, SortOrder = idx }).ToList();
+                            var lines = invDto.Lines.Select((l, idx) => new InvoiceLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                InvoiceId = inv.Id,
+                                SourceId = l.SourceId,
+                                StockId = l.ProductId,
+                                UnitId = l.UnitId,
+                                CurrencyId = l.CurrencyId,
+                                Quantity = l.Quantity,
+                                Price = l.UnitPrice,
+                                SortOrder = l.SortOrder > 0 ? l.SortOrder : idx
+                            }).ToList();
                             await _dbContext.InvoiceLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
 
-                        if (invDto.Payments != null)
+                        if (invDto.Payments != null && invDto.Payments.Any())
                         {
-                            var payments = invDto.Payments.Select((p, idx) => new InvoicePaymentEntity { Id = p.Id == Guid.Empty ? Guid.NewGuid() : p.Id, InvoiceId = inv.Id, PaymentType = p.PaymentType ?? "Payment", CurrencyId = p.CurrencyId, Amount = p.Amount, SortOrder = idx }).ToList();
+                            var payments = invDto.Payments.Select((p, idx) => new InvoicePaymentEntity
+                            {
+                                Id = p.Id == Guid.Empty ? Guid.NewGuid() : p.Id,
+                                InvoiceId = inv.Id,
+                                PaymentType = p.PaymentType ?? "Payment",
+                                CurrencyId = p.CurrencyId,
+                                Amount = p.Amount,
+                                SortOrder = p.SortOrder > 0 ? p.SortOrder : idx
+                            }).ToList();
                             await _dbContext.InvoicePayments.AddRangeAsync(payments, cancellationToken);
                             foreach (var pay in payments) _dbContext.Entry(pay).Property("ClientId").CurrentValue = targetClientId;
                         }
 
-                        if (invDto.Discounts != null)
+                        if (invDto.Discounts != null && invDto.Discounts.Any())
                         {
-                            var discounts = invDto.Discounts.Select((d, idx) => new InvoiceDiscountEntity { Id = d.Id == Guid.Empty ? Guid.NewGuid() : d.Id, InvoiceId = inv.Id, DiscountType = d.DiscountType ?? "Flat", Amount = d.Amount, Description = d.Description, SortOrder = idx }).ToList();
+                            var discounts = invDto.Discounts.Select((d, idx) => new InvoiceDiscountEntity
+                            {
+                                Id = d.Id == Guid.Empty ? Guid.NewGuid() : d.Id,
+                                InvoiceId = inv.Id,
+                                DiscountType = d.DiscountType ?? "Flat",
+                                Amount = d.Amount,
+                                Description = d.Description,
+                                SortOrder = d.SortOrder > 0 ? d.SortOrder : idx
+                            }).ToList();
                             await _dbContext.InvoiceDiscounts.AddRangeAsync(discounts, cancellationToken);
                             foreach (var disc in discounts) _dbContext.Entry(disc).Property("ClientId").CurrentValue = targetClientId;
+                        }
+
+                        if (invDto.Overheads != null && invDto.Overheads.Any())
+                        {
+                            var overheads = invDto.Overheads.Select((o, idx) => new InvoiceOverheadEntity
+                            {
+                                Id = o.Id == Guid.Empty ? Guid.NewGuid() : o.Id,
+                                InvoiceId = inv.Id,
+                                Amount = o.Amount,
+                                CurrencyId = o.CurrencyId,
+                                Description = o.Description,
+                                SortOrder = o.SortOrder > 0 ? o.SortOrder : idx
+                            }).ToList();
+                            await _dbContext.InvoiceOverheads.AddRangeAsync(overheads, cancellationToken);
+                            foreach (var ovh in overheads) _dbContext.Entry(ovh).Property("ClientId").CurrentValue = targetClientId;
+                        }
+
+                        if (invDto.CurrencyConvertions != null && invDto.CurrencyConvertions.Any())
+                        {
+                            var convs = invDto.CurrencyConvertions.Select(c => new InvoiceCurrencyConvertionEntity
+                            {
+                                Id = c.Id == Guid.Empty ? Guid.NewGuid() : c.Id,
+                                InvoiceId = inv.Id,
+                                CurrencyId = c.CurrencyId,
+                                Multiplier = c.Multiplier,
+                                Divider = c.Divider
+                            }).ToList();
+                            await _dbContext.InvoiceCurrencyConvertions.AddRangeAsync(convs, cancellationToken);
+                            foreach (var c in convs) _dbContext.Entry(c).Property("ClientId").CurrentValue = targetClientId;
+                        }
+
+                        if (invDto.StockUnitConvertions != null && invDto.StockUnitConvertions.Any())
+                        {
+                            var uConvs = invDto.StockUnitConvertions.Select(u => new InvoiceStockUnitConvertionEntity
+                            {
+                                Id = u.Id == Guid.Empty ? Guid.NewGuid() : u.Id,
+                                InvoiceId = inv.Id,
+                                StockId = u.StockId,
+                                UnitId = u.UnitId,
+                                Multiplier = u.Multiplier,
+                                Divider = u.Divider
+                            }).ToList();
+                            await _dbContext.InvoiceStockUnitConvertions.AddRangeAsync(uConvs, cancellationToken);
+                            foreach (var u in uConvs) _dbContext.Entry(u).Property("ClientId").CurrentValue = targetClientId;
                         }
 
                         response.ProcessedInvoicesCount++;
@@ -228,24 +406,69 @@ public class SyncService : ISyncService
                 {
                     foreach (var sDto in request.StockSlips)
                     {
+                        Guid? whId = sDto.StockId == Guid.Empty ? null : sDto.StockId;
+                        bool isIncome = sDto.IsStockIncome ||
+                                        sDto.SlipType.Equals("StockOpening", StringComparison.OrdinalIgnoreCase) ||
+                                        sDto.SlipType.Equals("RevisionExceed", StringComparison.OrdinalIgnoreCase);
+
                         var slip = await _dbContext.StockSlips.FirstOrDefaultAsync(s => s.Id == sDto.Id, cancellationToken);
                         if (slip == null)
                         {
-                            slip = new StockSlipEntity { Id = sDto.Id, Code = sDto.SlipNumber, SlipType = sDto.SlipType, Date = sDto.Date, WarehouseId = sDto.StockId, Description = sDto.Description, IsCompleted = true, IsStockIncome = sDto.SlipType.Equals("Incoming", StringComparison.OrdinalIgnoreCase), CreatedAt = now, UpdatedAt = now };
+                            slip = new StockSlipEntity
+                            {
+                                Id = sDto.Id,
+                                Code = sDto.SlipNumber,
+                                SlipType = sDto.SlipType,
+                                Date = ToZeroOffset(sDto.Date),
+                                WarehouseId = whId,
+                                UserId = sDto.UserId,
+                                DisplayCurrencyId = sDto.DisplayCurrencyId,
+                                DisplayTotal = sDto.DisplayTotal,
+                                IsCompleted = sDto.IsCompleted,
+                                IsStockIncome = isIncome,
+                                GroupName = sDto.GroupName,
+                                Tags = sDto.Tags,
+                                Description = sDto.Description,
+                                CreatedAt = now,
+                                UpdatedAt = now
+                            };
                             _dbContext.StockSlips.Add(slip);
                         }
                         else
                         {
-                            slip.Code = sDto.SlipNumber; slip.SlipType = sDto.SlipType; slip.Date = sDto.Date; slip.WarehouseId = sDto.StockId; slip.Description = sDto.Description; slip.UpdatedAt = now;
+                            slip.Code = sDto.SlipNumber;
+                            slip.SlipType = sDto.SlipType;
+                            slip.Date = ToZeroOffset(sDto.Date);
+                            slip.WarehouseId = whId;
+                            slip.UserId = sDto.UserId;
+                            slip.DisplayCurrencyId = sDto.DisplayCurrencyId;
+                            slip.DisplayTotal = sDto.DisplayTotal;
+                            slip.IsCompleted = sDto.IsCompleted;
+                            slip.IsStockIncome = isIncome;
+                            slip.GroupName = sDto.GroupName;
+                            slip.Tags = sDto.Tags;
+                            slip.Description = sDto.Description;
+                            slip.UpdatedAt = now;
                             await _dbContext.StockSlipLines.Where(l => l.StockSlipId == slip.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(slip).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(slip).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(slip, targetClientId);
 
-                        if (sDto.Lines != null)
+                        if (sDto.Lines != null && sDto.Lines.Any())
                         {
-                            var lines = sDto.Lines.Select((l, idx) => new StockSlipLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, StockSlipId = slip.Id, StockId = l.ProductId, Quantity = l.Quantity, SortOrder = idx }).ToList();
+                            var lines = sDto.Lines.Select((l, idx) => new StockSlipLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                StockSlipId = slip.Id,
+                                StockId = l.ProductId,
+                                UnitId = l.UnitId,
+                                CurrencyId = l.CurrencyId,
+                                Quantity = l.Quantity,
+                                ActionQuantity = l.ActionQuantity != 0m ? l.ActionQuantity : l.Quantity,
+                                Price = l.Price,
+                                ActionTotal = l.ActionTotal,
+                                SortOrder = l.SortOrder > 0 ? l.SortOrder : idx
+                            }).ToList();
                             await _dbContext.StockSlipLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
@@ -262,21 +485,60 @@ public class SyncService : ISyncService
                         var fund = await _dbContext.FundsSlips.FirstOrDefaultAsync(f => f.Id == fDto.Id, cancellationToken);
                         if (fund == null)
                         {
-                            fund = new FundsSlipEntity { Id = fDto.Id, Code = fDto.SlipNumber, FundsSlipType = fDto.SlipType, Date = fDto.Date, DepositoryId = fDto.DepositoryId, PartnerId = fDto.PartnerId, OfficeId = fDto.OfficeId, DisplayCurrencyId = fDto.DisplayCurrencyId, Description = fDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now.UtcDateTime, UpdatedAt = now.UtcDateTime };
+                            fund = new FundsSlipEntity
+                            {
+                                Id = fDto.Id,
+                                Code = fDto.SlipNumber,
+                                FundsSlipType = fDto.SlipType,
+                                Date = ToZeroOffset(fDto.Date),
+                                UserId = fDto.UserId,
+                                UserName = fDto.UserName,
+                                DepositoryId = fDto.DepositoryId,
+                                PartnerId = fDto.PartnerId,
+                                OfficeId = fDto.OfficeId,
+                                DisplayCurrencyId = fDto.DisplayCurrencyId,
+                                IsCompleted = fDto.IsCompleted,
+                                IsDisabled = fDto.IsDisabled,
+                                Group = fDto.Group,
+                                Tags = fDto.Tags,
+                                Description = fDto.Description,
+                                CreatedAt = now.UtcDateTime,
+                                UpdatedAt = now.UtcDateTime
+                            };
                             _dbContext.FundsSlips.Add(fund);
                         }
                         else
                         {
-                            fund.Code = fDto.SlipNumber; fund.FundsSlipType = fDto.SlipType; fund.Date = fDto.Date; fund.DepositoryId = fDto.DepositoryId; fund.PartnerId = fDto.PartnerId; fund.OfficeId = fDto.OfficeId; fund.DisplayCurrencyId = fDto.DisplayCurrencyId; fund.Description = fDto.Description; fund.UpdatedAt = now.UtcDateTime;
+                            fund.Code = fDto.SlipNumber;
+                            fund.FundsSlipType = fDto.SlipType;
+                            fund.Date = ToZeroOffset(fDto.Date);
+                            fund.UserId = fDto.UserId;
+                            fund.UserName = fDto.UserName;
+                            fund.DepositoryId = fDto.DepositoryId;
+                            fund.PartnerId = fDto.PartnerId;
+                            fund.OfficeId = fDto.OfficeId;
+                            fund.DisplayCurrencyId = fDto.DisplayCurrencyId;
+                            fund.IsCompleted = fDto.IsCompleted;
+                            fund.IsDisabled = fDto.IsDisabled;
+                            fund.Group = fDto.Group;
+                            fund.Tags = fDto.Tags;
+                            fund.Description = fDto.Description;
+                            fund.UpdatedAt = now.UtcDateTime;
                             await _dbContext.FundsSlipLines.Where(l => l.FundsSlipId == fund.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(fund).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(fund).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(fund, targetClientId);
 
-                        if (fDto.Lines != null)
+                        if (fDto.Lines != null && fDto.Lines.Any())
                         {
-                            var lines = fDto.Lines.Select((l, idx) => new FundsSlipLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, FundsSlipId = fund.Id, Amount = l.Amount, CurrencyId = l.CurrencyId, SortOrder = idx }).ToList();
+                            var lines = fDto.Lines.Select((l, idx) => new FundsSlipLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                FundsSlipId = fund.Id,
+                                Amount = l.Amount,
+                                CurrencyId = l.CurrencyId,
+                                SortOrder = l.SortOrder > 0 ? l.SortOrder : idx
+                            }).ToList();
                             await _dbContext.FundsSlipLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
@@ -293,21 +555,57 @@ public class SyncService : ISyncService
                         var ft = await _dbContext.FundsTransfers.FirstOrDefaultAsync(f => f.Id == ftDto.Id, cancellationToken);
                         if (ft == null)
                         {
-                            ft = new FundsTransferEntity { Id = ftDto.Id, Code = ftDto.SlipNumber, Date = ftDto.Date, FromDepositoryId = ftDto.FromDepositoryId, ToDepositoryId = ftDto.ToDepositoryId, DisplayCurrencyId = ftDto.DisplayCurrencyId, Description = ftDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now.UtcDateTime, UpdatedAt = now.UtcDateTime };
+                            ft = new FundsTransferEntity
+                            {
+                                Id = ftDto.Id,
+                                Code = ftDto.SlipNumber,
+                                Date = ToZeroOffset(ftDto.Date),
+                                UserId = ftDto.UserId,
+                                UserName = ftDto.UserName,
+                                FromDepositoryId = ftDto.FromDepositoryId,
+                                ToDepositoryId = ftDto.ToDepositoryId,
+                                DisplayCurrencyId = ftDto.DisplayCurrencyId,
+                                IsCompleted = ftDto.IsCompleted,
+                                IsDisabled = ftDto.IsDisabled,
+                                Group = ftDto.Group,
+                                Tags = ftDto.Tags,
+                                Description = ftDto.Description,
+                                CreatedAt = now.UtcDateTime,
+                                UpdatedAt = now.UtcDateTime
+                            };
                             _dbContext.FundsTransfers.Add(ft);
                         }
                         else
                         {
-                            ft.Code = ftDto.SlipNumber; ft.Date = ftDto.Date; ft.FromDepositoryId = ftDto.FromDepositoryId; ft.ToDepositoryId = ftDto.ToDepositoryId; ft.DisplayCurrencyId = ftDto.DisplayCurrencyId; ft.Description = ftDto.Description; ft.UpdatedAt = now.UtcDateTime;
+                            ft.Code = ftDto.SlipNumber;
+                            ft.Date = ToZeroOffset(ftDto.Date);
+                            ft.UserId = ftDto.UserId;
+                            ft.UserName = ftDto.UserName;
+                            ft.FromDepositoryId = ftDto.FromDepositoryId;
+                            ft.ToDepositoryId = ftDto.ToDepositoryId;
+                            ft.DisplayCurrencyId = ftDto.DisplayCurrencyId;
+                            ft.IsCompleted = ftDto.IsCompleted;
+                            ft.IsDisabled = ftDto.IsDisabled;
+                            ft.Group = ftDto.Group;
+                            ft.Tags = ftDto.Tags;
+                            ft.Description = ftDto.Description;
+                            ft.UpdatedAt = now.UtcDateTime;
                             await _dbContext.FundsTransferLines.Where(l => l.FundsTransferId == ft.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(ft).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(ft).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(ft, targetClientId);
 
-                        if (ftDto.Lines != null)
+                        if (ftDto.Lines != null && ftDto.Lines.Any())
                         {
-                            var lines = ftDto.Lines.Select((l, idx) => new FundsTransferLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, FundsTransferId = ft.Id, Amount = l.Amount, ReceivedAmount = l.ReceivedAmount, CurrencyId = l.CurrencyId, SortOrder = idx }).ToList();
+                            var lines = ftDto.Lines.Select((l, idx) => new FundsTransferLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                FundsTransferId = ft.Id,
+                                Amount = l.Amount,
+                                ReceivedAmount = l.ReceivedAmount,
+                                CurrencyId = l.CurrencyId,
+                                SortOrder = l.SortOrder > 0 ? l.SortOrder : idx
+                            }).ToList();
                             await _dbContext.FundsTransferLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
@@ -324,21 +622,57 @@ public class SyncService : ISyncService
                         var es = await _dbContext.ExpenseSlips.FirstOrDefaultAsync(e => e.Id == esDto.Id, cancellationToken);
                         if (es == null)
                         {
-                            es = new ExpenseSlipEntity { Id = esDto.Id, Code = esDto.SlipNumber, Date = esDto.Date, OfficeId = esDto.OfficeId, DepositoryId = esDto.DepositoryId, DisplayCurrencyId = esDto.DisplayCurrencyId, Description = esDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now.UtcDateTime, UpdatedAt = now.UtcDateTime };
+                            es = new ExpenseSlipEntity
+                            {
+                                Id = esDto.Id,
+                                Code = esDto.SlipNumber,
+                                Date = ToZeroOffset(esDto.Date),
+                                UserId = esDto.UserId,
+                                UserName = esDto.UserName,
+                                OfficeId = esDto.OfficeId,
+                                DepositoryId = esDto.DepositoryId,
+                                DisplayCurrencyId = esDto.DisplayCurrencyId,
+                                IsCompleted = esDto.IsCompleted,
+                                IsDisabled = esDto.IsDisabled,
+                                GroupName = esDto.GroupName,
+                                Tags = esDto.Tags,
+                                Description = esDto.Description,
+                                CreatedAt = now.UtcDateTime,
+                                UpdatedAt = now.UtcDateTime
+                            };
                             _dbContext.ExpenseSlips.Add(es);
                         }
                         else
                         {
-                            es.Code = esDto.SlipNumber; es.Date = esDto.Date; es.OfficeId = esDto.OfficeId; es.DepositoryId = esDto.DepositoryId; es.DisplayCurrencyId = esDto.DisplayCurrencyId; es.Description = esDto.Description; es.UpdatedAt = now.UtcDateTime;
+                            es.Code = esDto.SlipNumber;
+                            es.Date = ToZeroOffset(esDto.Date);
+                            es.UserId = esDto.UserId;
+                            es.UserName = esDto.UserName;
+                            es.OfficeId = esDto.OfficeId;
+                            es.DepositoryId = esDto.DepositoryId;
+                            es.DisplayCurrencyId = esDto.DisplayCurrencyId;
+                            es.IsCompleted = esDto.IsCompleted;
+                            es.IsDisabled = esDto.IsDisabled;
+                            es.GroupName = esDto.GroupName;
+                            es.Tags = esDto.Tags;
+                            es.Description = esDto.Description;
+                            es.UpdatedAt = now.UtcDateTime;
                             await _dbContext.ExpenseSlipLines.Where(l => l.ExpenseSlipId == es.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(es).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(es).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(es, targetClientId);
 
-                        if (esDto.Lines != null)
+                        if (esDto.Lines != null && esDto.Lines.Any())
                         {
-                            var lines = esDto.Lines.Select((l, idx) => new ExpenseSlipLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, ExpenseSlipId = es.Id, ExpenseId = l.ExpenseId, Amount = l.Amount, CurrencyId = l.CurrencyId, SortOrder = idx }).ToList();
+                            var lines = esDto.Lines.Select((l, idx) => new ExpenseSlipLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                ExpenseSlipId = es.Id,
+                                ExpenseId = l.ExpenseId,
+                                Amount = l.Amount,
+                                CurrencyId = l.CurrencyId,
+                                SortOrder = l.SortOrder > 0 ? l.SortOrder : idx
+                            }).ToList();
                             await _dbContext.ExpenseSlipLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
@@ -355,21 +689,64 @@ public class SyncService : ISyncService
                         var st = await _dbContext.StockTransfers.FirstOrDefaultAsync(s => s.Id == stDto.Id, cancellationToken);
                         if (st == null)
                         {
-                            st = new StockTransferEntity { Id = stDto.Id, Code = stDto.SlipNumber, Date = stDto.Date, WarehouseId = stDto.WarehouseId, DestinationWarehouseId = stDto.DestinationWarehouseId, DisplayCurrencyId = stDto.DisplayCurrencyId, Description = stDto.Description, ActionTotal = stDto.ActionTotal, ActionReceivedTotal = stDto.ActionReceivedTotal, IsCompleted = true, IsDisabled = false, CreatedAt = now, UpdatedAt = now };
+                            st = new StockTransferEntity
+                            {
+                                Id = stDto.Id,
+                                Code = stDto.SlipNumber,
+                                Date = ToZeroOffset(stDto.Date),
+                                WarehouseId = stDto.WarehouseId,
+                                DestinationWarehouseId = stDto.DestinationWarehouseId,
+                                DisplayCurrencyId = stDto.DisplayCurrencyId,
+                                UserName = stDto.UserName,
+                                IsCompleted = stDto.IsCompleted,
+                                IsDisabled = stDto.IsDisabled,
+                                GroupName = stDto.GroupName,
+                                Tags = stDto.Tags,
+                                Description = stDto.Description,
+                                ActionTotal = stDto.ActionTotal,
+                                ActionReceivedTotal = stDto.ActionReceivedTotal,
+                                CreatedAt = now,
+                                UpdatedAt = now
+                            };
                             _dbContext.StockTransfers.Add(st);
                         }
                         else
                         {
-                            st.Code = stDto.SlipNumber; st.Date = stDto.Date; st.WarehouseId = stDto.WarehouseId; st.DestinationWarehouseId = stDto.DestinationWarehouseId; st.DisplayCurrencyId = stDto.DisplayCurrencyId; st.Description = stDto.Description; st.ActionTotal = stDto.ActionTotal; st.ActionReceivedTotal = stDto.ActionReceivedTotal; st.UpdatedAt = now;
+                            st.Code = stDto.SlipNumber;
+                            st.Date = ToZeroOffset(stDto.Date);
+                            st.WarehouseId = stDto.WarehouseId;
+                            st.DestinationWarehouseId = stDto.DestinationWarehouseId;
+                            st.DisplayCurrencyId = stDto.DisplayCurrencyId;
+                            st.UserName = stDto.UserName;
+                            st.IsCompleted = stDto.IsCompleted;
+                            st.IsDisabled = stDto.IsDisabled;
+                            st.GroupName = stDto.GroupName;
+                            st.Tags = stDto.Tags;
+                            st.Description = stDto.Description;
+                            st.ActionTotal = stDto.ActionTotal;
+                            st.ActionReceivedTotal = stDto.ActionReceivedTotal;
+                            st.UpdatedAt = now;
                             await _dbContext.StockTransferLines.Where(l => l.StockTransferId == st.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(st).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(st).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(st, targetClientId);
 
-                        if (stDto.Lines != null)
+                        if (stDto.Lines != null && stDto.Lines.Any())
                         {
-                            var lines = stDto.Lines.Select((l, idx) => new StockTransferLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, StockTransferId = st.Id, StockId = l.ProductId, UnitId = l.UnitId, ReceivedUnitId = l.ReceivedUnitId, Quantity = l.Quantity, ReceivedQuantity = l.ReceivedQuantity, Price = l.UnitPrice, ActionTotal = l.ActionTotal, ActionReceivedTotal = l.ActionReceivedTotal, SortOrder = idx }).ToList();
+                            var lines = stDto.Lines.Select((l, idx) => new StockTransferLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                StockTransferId = st.Id,
+                                StockId = l.ProductId,
+                                UnitId = l.UnitId,
+                                ReceivedUnitId = l.ReceivedUnitId,
+                                Quantity = l.Quantity,
+                                ReceivedQuantity = l.ReceivedQuantity,
+                                Price = l.UnitPrice,
+                                ActionTotal = l.ActionTotal,
+                                ActionReceivedTotal = l.ActionReceivedTotal,
+                                SortOrder = l.SortOrder > 0 ? l.SortOrder : idx
+                            }).ToList();
                             await _dbContext.StockTransferLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
@@ -386,21 +763,63 @@ public class SyncService : ISyncService
                         var sr = await _dbContext.StockRevisions.FirstOrDefaultAsync(s => s.Id == srDto.Id, cancellationToken);
                         if (sr == null)
                         {
-                            sr = new StockRevisionEntity { Id = srDto.Id, Code = srDto.SlipNumber, Date = srDto.Date, FinishDate = srDto.FinishDate, WarehouseId = srDto.WarehouseId, ExceedSlipId = srDto.ExceedSlipId, DeficitSlipId = srDto.DeficitSlipId, UserId = srDto.UserId, UserName = srDto.UserName, Description = srDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now, UpdatedAt = now };
+                            sr = new StockRevisionEntity
+                            {
+                                Id = srDto.Id,
+                                Code = srDto.SlipNumber,
+                                Date = ToZeroOffset(srDto.Date),
+                                FinishDate = srDto.FinishDate.HasValue ? ToZeroOffset(srDto.FinishDate.Value) : null,
+                                WarehouseId = srDto.WarehouseId,
+                                ExceedSlipId = srDto.ExceedSlipId,
+                                DeficitSlipId = srDto.DeficitSlipId,
+                                UserId = srDto.UserId,
+                                UserName = srDto.UserName,
+                                IsCompleted = srDto.IsCompleted,
+                                IsDisabled = srDto.IsDisabled,
+                                GroupName = srDto.GroupName,
+                                Tags = srDto.Tags,
+                                Description = srDto.Description,
+                                CreatedAt = now,
+                                UpdatedAt = now
+                            };
                             _dbContext.StockRevisions.Add(sr);
                         }
                         else
                         {
-                            sr.Code = srDto.SlipNumber; sr.Date = srDto.Date; sr.FinishDate = srDto.FinishDate; sr.WarehouseId = srDto.WarehouseId; sr.Description = srDto.Description; sr.UpdatedAt = now;
+                            sr.Code = srDto.SlipNumber;
+                            sr.Date = ToZeroOffset(srDto.Date);
+                            sr.FinishDate = srDto.FinishDate.HasValue ? ToZeroOffset(srDto.FinishDate.Value) : null;
+                            sr.WarehouseId = srDto.WarehouseId;
+                            sr.ExceedSlipId = srDto.ExceedSlipId;
+                            sr.DeficitSlipId = srDto.DeficitSlipId;
+                            sr.UserId = srDto.UserId;
+                            sr.UserName = srDto.UserName;
+                            sr.IsCompleted = srDto.IsCompleted;
+                            sr.IsDisabled = srDto.IsDisabled;
+                            sr.GroupName = srDto.GroupName;
+                            sr.Tags = srDto.Tags;
+                            sr.Description = srDto.Description;
+                            sr.UpdatedAt = now;
                             await _dbContext.StockRevisionLines.Where(l => l.StockRevisionId == sr.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(sr).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(sr).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(sr, targetClientId);
 
-                        if (srDto.Lines != null)
+                        if (srDto.Lines != null && srDto.Lines.Any())
                         {
-                            var lines = srDto.Lines.Select(l => new StockRevisionLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, StockRevisionId = sr.Id, StockId = l.ProductId, Date = l.Date, Quantity = l.Quantity, UnitId = l.UnitId, Price = l.Price, CurrencyId = l.CurrencyId }).ToList();
+                            var lines = srDto.Lines.Select(l => new StockRevisionLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                StockRevisionId = sr.Id,
+                                StockId = l.ProductId,
+                                Date = ToZeroOffset(l.Date),
+                                Quantity = l.Quantity,
+                                UnitId = l.UnitId,
+                                Price = l.Price,
+                                CurrencyId = l.CurrencyId,
+                                UserId = l.UserId,
+                                UserName = l.UserName
+                            }).ToList();
                             await _dbContext.StockRevisionLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
@@ -417,23 +836,72 @@ public class SyncService : ISyncService
                         var so = await _dbContext.StockOrders.FirstOrDefaultAsync(s => s.Id == soDto.Id, cancellationToken);
                         if (so == null)
                         {
-                            so = new StockOrderEntity { Id = soDto.Id, Code = soDto.SlipNumber, Date = soDto.Date, WarehouseId = soDto.WarehouseId, PartnerId = soDto.PartnerId, UserId = soDto.UserId, UserName = soDto.UserName, Description = soDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now, UpdatedAt = now };
+                            so = new StockOrderEntity
+                            {
+                                Id = soDto.Id,
+                                Code = soDto.SlipNumber,
+                                Date = ToZeroOffset(soDto.Date),
+                                WarehouseId = soDto.WarehouseId,
+                                PartnerId = soDto.PartnerId,
+                                UserId = soDto.UserId,
+                                UserName = soDto.UserName,
+                                IsCompleted = soDto.IsCompleted,
+                                IsDisabled = soDto.IsDisabled,
+                                GroupName = soDto.GroupName,
+                                Tags = soDto.Tags,
+                                Description = soDto.Description,
+                                CreatedAt = now,
+                                UpdatedAt = now
+                            };
                             _dbContext.StockOrders.Add(so);
                         }
                         else
                         {
-                            so.Code = soDto.SlipNumber; so.Date = soDto.Date; so.WarehouseId = soDto.WarehouseId; so.PartnerId = soDto.PartnerId; so.Description = soDto.Description; so.UpdatedAt = now;
+                            so.Code = soDto.SlipNumber;
+                            so.Date = ToZeroOffset(soDto.Date);
+                            so.WarehouseId = soDto.WarehouseId;
+                            so.PartnerId = soDto.PartnerId;
+                            so.UserId = soDto.UserId;
+                            so.UserName = soDto.UserName;
+                            so.IsCompleted = soDto.IsCompleted;
+                            so.IsDisabled = soDto.IsDisabled;
+                            so.GroupName = soDto.GroupName;
+                            so.Tags = soDto.Tags;
+                            so.Description = soDto.Description;
+                            so.UpdatedAt = now;
                             await _dbContext.StockOrderLines.Where(l => l.StockOrderId == so.Id).ExecuteDeleteAsync(cancellationToken);
+                            await _dbContext.StockOrderUnitConvertions.Where(c => c.StockOrderId == so.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(so).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(so).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(so, targetClientId);
 
-                        if (soDto.Lines != null)
+                        if (soDto.Lines != null && soDto.Lines.Any())
                         {
-                            var lines = soDto.Lines.Select(l => new StockOrderLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, StockOrderId = so.Id, StockId = l.ProductId, Quantity = l.Quantity, UnitId = l.UnitId }).ToList();
+                            var lines = soDto.Lines.Select(l => new StockOrderLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                StockOrderId = so.Id,
+                                StockId = l.ProductId,
+                                Quantity = l.Quantity,
+                                UnitId = l.UnitId
+                            }).ToList();
                             await _dbContext.StockOrderLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
+                        }
+
+                        if (soDto.UnitConvertions != null && soDto.UnitConvertions.Any())
+                        {
+                            var convs = soDto.UnitConvertions.Select(c => new StockOrderUnitConvertionEntity
+                            {
+                                Id = c.Id == Guid.Empty ? Guid.NewGuid() : c.Id,
+                                StockOrderId = so.Id,
+                                StockId = c.StockId,
+                                UnitId = c.UnitId,
+                                Multiplier = c.Multiplier,
+                                Divider = c.Divider
+                            }).ToList();
+                            await _dbContext.StockOrderUnitConvertions.AddRangeAsync(convs, cancellationToken);
+                            foreach (var c in convs) _dbContext.Entry(c).Property("ClientId").CurrentValue = targetClientId;
                         }
 
                         response.ProcessedStockOrdersCount++;
@@ -448,21 +916,54 @@ public class SyncService : ISyncService
                         var ao = await _dbContext.AggregatedStockOrders.FirstOrDefaultAsync(a => a.Id == aoDto.Id, cancellationToken);
                         if (ao == null)
                         {
-                            ao = new AggregatedStockOrderEntity { Id = aoDto.Id, Code = aoDto.SlipNumber, Date = aoDto.Date, WarehouseId = aoDto.WarehouseId, PartnerId = aoDto.PartnerId, UserId = aoDto.UserId, UserName = aoDto.UserName, Description = aoDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now, UpdatedAt = now };
+                            ao = new AggregatedStockOrderEntity
+                            {
+                                Id = aoDto.Id,
+                                Code = aoDto.SlipNumber,
+                                Date = ToZeroOffset(aoDto.Date),
+                                WarehouseId = aoDto.WarehouseId,
+                                PartnerId = aoDto.PartnerId,
+                                UserId = aoDto.UserId,
+                                UserName = aoDto.UserName,
+                                IsCompleted = aoDto.IsCompleted,
+                                IsDisabled = aoDto.IsDisabled,
+                                GroupName = aoDto.GroupName,
+                                Tags = aoDto.Tags,
+                                Description = aoDto.Description,
+                                CreatedAt = now,
+                                UpdatedAt = now
+                            };
                             _dbContext.AggregatedStockOrders.Add(ao);
                         }
                         else
                         {
-                            ao.Code = aoDto.SlipNumber; ao.Date = aoDto.Date; ao.WarehouseId = aoDto.WarehouseId; ao.PartnerId = aoDto.PartnerId; ao.Description = aoDto.Description; ao.UpdatedAt = now;
+                            ao.Code = aoDto.SlipNumber;
+                            ao.Date = ToZeroOffset(aoDto.Date);
+                            ao.WarehouseId = aoDto.WarehouseId;
+                            ao.PartnerId = aoDto.PartnerId;
+                            ao.UserId = aoDto.UserId;
+                            ao.UserName = aoDto.UserName;
+                            ao.IsCompleted = aoDto.IsCompleted;
+                            ao.IsDisabled = aoDto.IsDisabled;
+                            ao.GroupName = aoDto.GroupName;
+                            ao.Tags = aoDto.Tags;
+                            ao.Description = aoDto.Description;
+                            ao.UpdatedAt = now;
                             await _dbContext.AggregatedStockOrderLines.Where(l => l.AggregatedStockOrderId == ao.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(ao).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(ao).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(ao, targetClientId);
 
-                        if (aoDto.Lines != null)
+                        if (aoDto.Lines != null && aoDto.Lines.Any())
                         {
-                            var lines = aoDto.Lines.Select(l => new AggregatedStockOrderLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, AggregatedStockOrderId = ao.Id, StockId = l.ProductId, UnitId = l.UnitId, OrdersJson = l.OrdersJson }).ToList();
+                            var lines = aoDto.Lines.Select(l => new AggregatedStockOrderLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                AggregatedStockOrderId = ao.Id,
+                                StockId = l.ProductId,
+                                UnitId = l.UnitId,
+                                OrdersJson = l.OrdersJson
+                            }).ToList();
                             await _dbContext.AggregatedStockOrderLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
@@ -479,21 +980,54 @@ public class SyncService : ISyncService
                         var dr = await _dbContext.DailyFundsRegisteries.FirstOrDefaultAsync(d => d.Id == drDto.Id, cancellationToken);
                         if (dr == null)
                         {
-                            dr = new DailyFundsRegisteryEntity { Id = drDto.Id, Code = drDto.SlipNumber, Date = drDto.Date, UserId = drDto.UserId, UserName = drDto.UserName, DepositoryId = drDto.DepositoryId, DisplayCurrencyId = drDto.DisplayCurrencyId, Description = drDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now.UtcDateTime, UpdatedAt = now.UtcDateTime };
+                            dr = new DailyFundsRegisteryEntity
+                            {
+                                Id = drDto.Id,
+                                Code = drDto.SlipNumber,
+                                Date = ToZeroOffset(drDto.Date),
+                                UserId = drDto.UserId,
+                                UserName = drDto.UserName,
+                                DepositoryId = drDto.DepositoryId,
+                                DisplayCurrencyId = drDto.DisplayCurrencyId,
+                                IsCompleted = drDto.IsCompleted,
+                                IsDisabled = drDto.IsDisabled,
+                                GroupName = drDto.GroupName,
+                                Tags = drDto.Tags,
+                                Description = drDto.Description,
+                                CreatedAt = now.UtcDateTime,
+                                UpdatedAt = now.UtcDateTime
+                            };
                             _dbContext.DailyFundsRegisteries.Add(dr);
                         }
                         else
                         {
-                            dr.Code = drDto.SlipNumber; dr.Date = drDto.Date; dr.DepositoryId = drDto.DepositoryId; dr.DisplayCurrencyId = drDto.DisplayCurrencyId; dr.Description = drDto.Description; dr.UpdatedAt = now.UtcDateTime;
+                            dr.Code = drDto.SlipNumber;
+                            dr.Date = ToZeroOffset(drDto.Date);
+                            dr.UserId = drDto.UserId;
+                            dr.UserName = drDto.UserName;
+                            dr.DepositoryId = drDto.DepositoryId;
+                            dr.DisplayCurrencyId = drDto.DisplayCurrencyId;
+                            dr.IsCompleted = drDto.IsCompleted;
+                            dr.IsDisabled = drDto.IsDisabled;
+                            dr.GroupName = drDto.GroupName;
+                            dr.Tags = drDto.Tags;
+                            dr.Description = drDto.Description;
+                            dr.UpdatedAt = now.UtcDateTime;
                             await _dbContext.DailyFundsRegisteryLines.Where(l => l.RegisteryId == dr.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(dr).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(dr).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(dr, targetClientId);
 
-                        if (drDto.Lines != null)
+                        if (drDto.Lines != null && drDto.Lines.Any())
                         {
-                            var lines = drDto.Lines.Select((l, idx) => new DailyFundsRegisteryLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, RegisteryId = dr.Id, Amount = l.Amount, CurrencyId = l.CurrencyId, SortOrder = idx }).ToList();
+                            var lines = drDto.Lines.Select((l, idx) => new DailyFundsRegisteryLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                RegisteryId = dr.Id,
+                                Amount = l.Amount,
+                                CurrencyId = l.CurrencyId,
+                                SortOrder = l.SortOrder > 0 ? l.SortOrder : idx
+                            }).ToList();
                             await _dbContext.DailyFundsRegisteryLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
@@ -510,21 +1044,56 @@ public class SyncService : ISyncService
                         var ps = await _dbContext.PartnerSlips.FirstOrDefaultAsync(p => p.Id == psDto.Id, cancellationToken);
                         if (ps == null)
                         {
-                            ps = new PartnerSlipEntity { Id = psDto.Id, Code = psDto.SlipNumber, SlipType = psDto.SlipType, Date = psDto.Date, OfficeId = psDto.OfficeId, UserId = psDto.UserId, UserName = psDto.UserName, Description = psDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now.UtcDateTime, UpdatedAt = now.UtcDateTime };
+                            ps = new PartnerSlipEntity
+                            {
+                                Id = psDto.Id,
+                                Code = psDto.SlipNumber,
+                                SlipType = psDto.SlipType,
+                                Date = ToZeroOffset(psDto.Date),
+                                OfficeId = psDto.OfficeId,
+                                UserId = psDto.UserId,
+                                UserName = psDto.UserName,
+                                IsCompleted = psDto.IsCompleted,
+                                IsDisabled = psDto.IsDisabled,
+                                Group = psDto.Group,
+                                Tags = psDto.Tags,
+                                Description = psDto.Description,
+                                CreatedAt = now.UtcDateTime,
+                                UpdatedAt = now.UtcDateTime
+                            };
                             _dbContext.PartnerSlips.Add(ps);
                         }
                         else
                         {
-                            ps.Code = psDto.SlipNumber; ps.SlipType = psDto.SlipType; ps.Date = psDto.Date; ps.OfficeId = psDto.OfficeId; ps.Description = psDto.Description; ps.UpdatedAt = now.UtcDateTime;
+                            ps.Code = psDto.SlipNumber;
+                            ps.SlipType = psDto.SlipType;
+                            ps.Date = ToZeroOffset(psDto.Date);
+                            ps.OfficeId = psDto.OfficeId;
+                            ps.UserId = psDto.UserId;
+                            ps.UserName = psDto.UserName;
+                            ps.IsCompleted = psDto.IsCompleted;
+                            ps.IsDisabled = psDto.IsDisabled;
+                            ps.Group = psDto.Group;
+                            ps.Tags = psDto.Tags;
+                            ps.Description = psDto.Description;
+                            ps.UpdatedAt = now.UtcDateTime;
                             await _dbContext.PartnerSlipLines.Where(l => l.PartnerSlipId == ps.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(ps).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(ps).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(ps, targetClientId);
 
-                        if (psDto.Lines != null)
+                        if (psDto.Lines != null && psDto.Lines.Any())
                         {
-                            var lines = psDto.Lines.Select(l => new PartnerSlipLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, PartnerSlipId = ps.Id, PartnerId = l.PartnerId, DebitAmount = l.DebitAmount, DebitCurrencyId = l.DebitCurrencyId, CreditAmount = l.CreditAmount, CreditCurrencyId = l.CreditCurrencyId }).ToList();
+                            var lines = psDto.Lines.Select(l => new PartnerSlipLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                PartnerSlipId = ps.Id,
+                                PartnerId = l.PartnerId,
+                                DebitAmount = l.DebitAmount,
+                                DebitCurrencyId = l.DebitCurrencyId,
+                                CreditAmount = l.CreditAmount,
+                                CreditCurrencyId = l.CreditCurrencyId
+                            }).ToList();
                             await _dbContext.PartnerSlipLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
@@ -541,49 +1110,58 @@ public class SyncService : ISyncService
                         var pt = await _dbContext.PartnerTransfers.FirstOrDefaultAsync(p => p.Id == ptDto.Id, cancellationToken);
                         if (pt == null)
                         {
-                            pt = new PartnerTransferEntity { Id = ptDto.Id, Code = ptDto.SlipNumber, Date = ptDto.Date, UserId = ptDto.UserId, UserName = ptDto.UserName, Description = ptDto.Description, IsCompleted = true, IsDisabled = false, CreatedAt = now.UtcDateTime, UpdatedAt = now.UtcDateTime };
+                            pt = new PartnerTransferEntity
+                            {
+                                Id = ptDto.Id,
+                                Code = ptDto.SlipNumber,
+                                Date = ToZeroOffset(ptDto.Date),
+                                UserId = ptDto.UserId,
+                                UserName = ptDto.UserName,
+                                IsCompleted = ptDto.IsCompleted,
+                                IsDisabled = ptDto.IsDisabled,
+                                Group = ptDto.Group,
+                                Tags = ptDto.Tags,
+                                Description = ptDto.Description,
+                                CreatedAt = now.UtcDateTime,
+                                UpdatedAt = now.UtcDateTime
+                            };
                             _dbContext.PartnerTransfers.Add(pt);
                         }
                         else
                         {
-                            pt.Code = ptDto.SlipNumber; pt.Date = ptDto.Date; pt.Description = ptDto.Description; pt.UpdatedAt = now.UtcDateTime;
+                            pt.Code = ptDto.SlipNumber;
+                            pt.Date = ToZeroOffset(ptDto.Date);
+                            pt.UserId = ptDto.UserId;
+                            pt.UserName = ptDto.UserName;
+                            pt.IsCompleted = ptDto.IsCompleted;
+                            pt.IsDisabled = ptDto.IsDisabled;
+                            pt.Group = ptDto.Group;
+                            pt.Tags = ptDto.Tags;
+                            pt.Description = ptDto.Description;
+                            pt.UpdatedAt = now.UtcDateTime;
                             await _dbContext.PartnerTransferLines.Where(l => l.PartnerTransferId == pt.Id).ExecuteDeleteAsync(cancellationToken);
                         }
 
-                        _dbContext.Entry(pt).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(pt).Property("IsSynced").CurrentValue = true;
+                        MarkSynced(pt, targetClientId);
 
-                        if (ptDto.Lines != null)
+                        if (ptDto.Lines != null && ptDto.Lines.Any())
                         {
-                            var lines = ptDto.Lines.Select(l => new PartnerTransferLineEntity { Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id, PartnerTransferId = pt.Id, OfficeId = l.OfficeId, PartnerId = l.PartnerId, DebitAmount = l.DebitAmount, DebitCurrencyId = l.DebitCurrencyId, CreditAmount = l.CreditAmount, CreditCurrencyId = l.CreditCurrencyId }).ToList();
+                            var lines = ptDto.Lines.Select(l => new PartnerTransferLineEntity
+                            {
+                                Id = l.Id == Guid.Empty ? Guid.NewGuid() : l.Id,
+                                PartnerTransferId = pt.Id,
+                                OfficeId = l.OfficeId,
+                                PartnerId = l.PartnerId,
+                                DebitAmount = l.DebitAmount,
+                                DebitCurrencyId = l.DebitCurrencyId,
+                                CreditAmount = l.CreditAmount,
+                                CreditCurrencyId = l.CreditCurrencyId
+                            }).ToList();
                             await _dbContext.PartnerTransferLines.AddRangeAsync(lines, cancellationToken);
                             foreach (var line in lines) _dbContext.Entry(line).Property("ClientId").CurrentValue = targetClientId;
                         }
 
                         response.ProcessedPartnerTransfersCount++;
-                    }
-                }
-
-                // 13. НОВЫЕ КОНТРАГЕНТЫ (PARTNERS)
-                if (request.Partners != null && request.Partners.Any())
-                {
-                    foreach (var pDto in request.Partners)
-                    {
-                        var partner = await _dbContext.Partners.FirstOrDefaultAsync(p => p.Id == pDto.Id, cancellationToken);
-                        if (partner == null)
-                        {
-                            partner = new PartnerEntity { Id = pDto.Id, Code = pDto.Code, Name = pDto.Name, Phone = pDto.Phone, Address = pDto.Address, Group = pDto.Group, CreditLimit = pDto.CreditLimit, Tags = pDto.Tags, Description = pDto.Description, Rating = pDto.Rating, CurrencyId = pDto.CurrencyId, IsDisabled = pDto.IsDisabled, CreatedAt = now, UpdatedAt = now };
-                            _dbContext.Partners.Add(partner);
-                        }
-                        else
-                        {
-                            partner.Code = pDto.Code; partner.Name = pDto.Name; partner.Phone = pDto.Phone; partner.Address = pDto.Address; partner.Group = pDto.Group; partner.CreditLimit = pDto.CreditLimit; partner.Tags = pDto.Tags; partner.Description = pDto.Description; partner.Rating = pDto.Rating; partner.CurrencyId = pDto.CurrencyId; partner.IsDisabled = pDto.IsDisabled; partner.UpdatedAt = now;
-                        }
-
-                        _dbContext.Entry(partner).Property("ClientId").CurrentValue = targetClientId;
-                        _dbContext.Entry(partner).Property("IsSynced").CurrentValue = true;
-
-                        response.ProcessedPartnersCount++;
                     }
                 }
 
@@ -597,14 +1175,24 @@ public class SyncService : ISyncService
                 throw new Exception(string.Format("Failed to persist documents for ClientId '{0}'. Details: {1}", targetClientId, detail), ex);
             }
 
-            try
+            _dbContext.ChangeTracker.Clear();
+
+            bool hasStockChanges =
+                response.ProcessedInvoicesCount > 0 ||
+                response.ProcessedStockSlipsCount > 0 ||
+                response.ProcessedStockTransfersCount > 0;
+
+            if (hasStockChanges)
             {
-                await _balanceCalculator.RecalculateAllBalancesAsync(cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                var detail = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
-                throw new Exception(string.Format("Documents saved, but stock balance recalculation failed for ClientId '{0}'. Details: {1}", targetClientId, detail), ex);
+                try
+                {
+                    await _balanceCalculator.RecalculateForClientAsync(targetClientId, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    var detail = ex.InnerException != null ? ex.InnerException.Message : ex.Message;
+                    throw new Exception(string.Format("Documents saved, but stock balance recalculation failed for ClientId '{0}'. Details: {1}", targetClientId, detail), ex);
+                }
             }
 
             response.Success = true;

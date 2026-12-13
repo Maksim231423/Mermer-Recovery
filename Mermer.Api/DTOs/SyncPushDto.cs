@@ -47,28 +47,48 @@ public class SyncPushResponseDto
     public int ProcessedPartnersCount { get; set; }
 }
 
-// ---------------- DTO ПРОДАЖ И СКЛАДСКИХ АКТОВ (INVOICES & STOCK SLIPS) ----------------
+// ---------------- INVOICES & STOCK SLIPS ----------------
 public class InvoiceSyncDto
 {
     public Guid Id { get; set; }
     public string InvoiceNumber { get; set; } = string.Empty;
     public string InvoiceType { get; set; } = "Sales";
     public DateTime Date { get; set; }
-    public Guid? ClientId { get; set; }
+    public DateTime? DueDate { get; set; }
+    public Guid? ClientId { get; set; } // UserId
+    public string? UserName { get; set; }
+    public Guid? OfficeId { get; set; }
     public Guid? WarehouseId { get; set; }
+    public Guid? DepositoryId { get; set; }
+    public Guid? PartnerId { get; set; }
+    public Guid? DisplayCurrencyId { get; set; }
+    public string? StockPriceGroup { get; set; }
+    public bool DebitCreditLeftAmount { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? Group { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
+
     public List<InvoiceLineSyncDto> Lines { get; set; } = new();
     public List<InvoicePaymentSyncDto> Payments { get; set; } = new();
     public List<InvoiceDiscountSyncDto> Discounts { get; set; } = new();
+    public List<InvoiceOverheadSyncDto> Overheads { get; set; } = new();
+    public List<InvoiceCurrencyConvertionSyncDto> CurrencyConvertions { get; set; } = new();
+    public List<InvoiceStockUnitConvertionSyncDto> StockUnitConvertions { get; set; } = new();
 }
 
 public class InvoiceLineSyncDto
 {
     public Guid Id { get; set; }
+    public Guid? SourceId { get; set; }
     public Guid ProductId { get; set; }
+    public Guid? UnitId { get; set; }
+    public Guid? CurrencyId { get; set; }
     public decimal Quantity { get; set; }
     public decimal UnitPrice { get; set; }
     public decimal TotalPrice { get; set; }
+    public int SortOrder { get; set; }
 }
 
 public class InvoicePaymentSyncDto
@@ -89,13 +109,46 @@ public class InvoiceDiscountSyncDto
     public int SortOrder { get; set; }
 }
 
+public class InvoiceOverheadSyncDto
+{
+    public Guid Id { get; set; }
+    public decimal Amount { get; set; }
+    public Guid? CurrencyId { get; set; }
+    public string? Description { get; set; }
+    public int SortOrder { get; set; }
+}
+
+public class InvoiceCurrencyConvertionSyncDto
+{
+    public Guid Id { get; set; }
+    public Guid CurrencyId { get; set; }
+    public decimal Multiplier { get; set; } = 1m;
+    public decimal Divider { get; set; } = 1m;
+}
+
+public class InvoiceStockUnitConvertionSyncDto
+{
+    public Guid Id { get; set; }
+    public Guid StockId { get; set; }
+    public Guid UnitId { get; set; }
+    public decimal Multiplier { get; set; } = 1m;
+    public decimal Divider { get; set; } = 1m;
+}
+
 public class StockSlipSyncDto
 {
     public Guid Id { get; set; }
     public string SlipNumber { get; set; } = string.Empty;
-    public string SlipType { get; set; } = "Incoming";
+    public string SlipType { get; set; } = "StockOpening";
     public DateTime Date { get; set; }
-    public Guid StockId { get; set; }
+    public Guid StockId { get; set; } // WarehouseId
+    public Guid? UserId { get; set; }
+    public Guid? DisplayCurrencyId { get; set; }
+    public decimal DisplayTotal { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsStockIncome { get; set; }
+    public string? GroupName { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<StockSlipLineSyncDto> Lines { get; set; } = new();
 }
@@ -104,10 +157,16 @@ public class StockSlipLineSyncDto
 {
     public Guid Id { get; set; }
     public Guid ProductId { get; set; }
+    public Guid? UnitId { get; set; }
+    public Guid? CurrencyId { get; set; }
     public decimal Quantity { get; set; }
+    public decimal ActionQuantity { get; set; }
+    public decimal Price { get; set; }
+    public decimal ActionTotal { get; set; }
+    public int SortOrder { get; set; }
 }
 
-// ---------------- DTO ДЕНЕЖНЫХ СРЕДСТВ ----------------
+// ---------------- ДЕНЕЖНЫЕ СРЕДСТВА ----------------
 public class FundsSlipSyncDto
 {
     public Guid Id { get; set; }
@@ -120,6 +179,10 @@ public class FundsSlipSyncDto
     public Guid? DepositoryId { get; set; }
     public Guid? PartnerId { get; set; }
     public Guid? DisplayCurrencyId { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? Group { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<FundsSlipLineSyncDto> Lines { get; set; } = new();
 }
@@ -142,6 +205,10 @@ public class FundsTransferSyncDto
     public Guid? FromDepositoryId { get; set; }
     public Guid? ToDepositoryId { get; set; }
     public Guid? DisplayCurrencyId { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? Group { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<FundsTransferLineSyncDto> Lines { get; set; } = new();
 }
@@ -164,6 +231,10 @@ public class DailyFundsRegisterySyncDto
     public string? UserName { get; set; }
     public Guid? DepositoryId { get; set; }
     public Guid? DisplayCurrencyId { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? GroupName { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<DailyFundsRegisteryLineSyncDto> Lines { get; set; } = new();
 }
@@ -186,6 +257,10 @@ public class ExpenseSlipSyncDto
     public Guid? OfficeId { get; set; }
     public Guid? DepositoryId { get; set; }
     public Guid? DisplayCurrencyId { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? GroupName { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<ExpenseSlipLineSyncDto> Lines { get; set; } = new();
 }
@@ -199,7 +274,7 @@ public class ExpenseSlipLineSyncDto
     public int SortOrder { get; set; }
 }
 
-// ---------------- DTO ВЗАИМОРАСЧЕТОВ ----------------
+// ---------------- ВЗАИМОРАСЧЕТЫ ----------------
 public class PartnerSlipSyncDto
 {
     public Guid Id { get; set; }
@@ -209,6 +284,10 @@ public class PartnerSlipSyncDto
     public Guid? OfficeId { get; set; }
     public Guid? UserId { get; set; }
     public string? UserName { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? Group { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<PartnerSlipLineSyncDto> Lines { get; set; } = new();
 }
@@ -230,6 +309,10 @@ public class PartnerTransferSyncDto
     public DateTime Date { get; set; }
     public Guid? UserId { get; set; }
     public string? UserName { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? Group { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<PartnerTransferLineSyncDto> Lines { get; set; } = new();
 }
@@ -245,7 +328,7 @@ public class PartnerTransferLineSyncDto
     public Guid? CreditCurrencyId { get; set; }
 }
 
-// ---------------- DTO ПЕРЕМЕЩЕНИЙ И РЕВИЗИЙ ----------------
+// ---------------- ПЕРЕМЕЩЕНИЯ, РЕВИЗИИ, ЗАКАЗЫ ----------------
 public class StockTransferSyncDto
 {
     public Guid Id { get; set; }
@@ -255,6 +338,10 @@ public class StockTransferSyncDto
     public Guid? DestinationWarehouseId { get; set; }
     public Guid? DisplayCurrencyId { get; set; }
     public string? UserName { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? GroupName { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public decimal ActionTotal { get; set; }
     public decimal ActionReceivedTotal { get; set; }
@@ -286,6 +373,10 @@ public class StockRevisionSyncDto
     public Guid? DeficitSlipId { get; set; }
     public Guid? UserId { get; set; }
     public string? UserName { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? GroupName { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<StockRevisionLineSyncDto> Lines { get; set; } = new();
 }
@@ -299,6 +390,8 @@ public class StockRevisionLineSyncDto
     public Guid? UnitId { get; set; }
     public decimal? Price { get; set; }
     public Guid? CurrencyId { get; set; }
+    public Guid? UserId { get; set; }
+    public string? UserName { get; set; }
 }
 
 public class StockOrderSyncDto
@@ -310,8 +403,13 @@ public class StockOrderSyncDto
     public Guid? PartnerId { get; set; }
     public Guid? UserId { get; set; }
     public string? UserName { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? GroupName { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<StockOrderLineSyncDto> Lines { get; set; } = new();
+    public List<StockOrderUnitConvertionSyncDto> UnitConvertions { get; set; } = new();
 }
 
 public class StockOrderLineSyncDto
@@ -320,6 +418,15 @@ public class StockOrderLineSyncDto
     public Guid ProductId { get; set; }
     public decimal Quantity { get; set; }
     public Guid? UnitId { get; set; }
+}
+
+public class StockOrderUnitConvertionSyncDto
+{
+    public Guid Id { get; set; }
+    public Guid? StockId { get; set; }
+    public Guid? UnitId { get; set; }
+    public decimal Multiplier { get; set; } = 1m;
+    public decimal Divider { get; set; } = 1m;
 }
 
 public class AggregatedStockOrderSyncDto
@@ -331,6 +438,10 @@ public class AggregatedStockOrderSyncDto
     public Guid? PartnerId { get; set; }
     public Guid? UserId { get; set; }
     public string? UserName { get; set; }
+    public bool IsCompleted { get; set; } = true;
+    public bool IsDisabled { get; set; }
+    public string? GroupName { get; set; }
+    public string[]? Tags { get; set; }
     public string? Description { get; set; }
     public List<AggregatedStockOrderLineSyncDto> Lines { get; set; } = new();
 }
