@@ -9,7 +9,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using Mermer.Api.DTOs;
 using Mermer.Api.Services;
 using Mermer.Data.Postgres;
 
@@ -17,9 +16,10 @@ namespace Mermer.Api.Endpoints;
 
 public static class LicensingEndpoints
 {
-    public const string ServerModuleId = "9a953aa5-2fd9-418d-bcf7-fb5bd7d09553";
-    public const string ClientModuleId = "dc60017b-9b20-46ca-8b2e-646de9965a9e";
-    public const string SyncModuleId = "6b1495a1-60aa-4420-9c30-94718c121c26";
+    public const string ServerModuleId = LicenseCryptoService.ServerModuleId;
+    public const string ClientModuleId = LicenseCryptoService.ClientModuleId;
+    public const string SyncModuleId = LicenseCryptoService.SyncModuleId;
+    private const string AppId = "55ddc105-8f48-4f78-b214-aea448d2a370";
 
     public static IEndpointRouteBuilder MapLicensingEndpoints(this IEndpointRouteBuilder app)
     {
@@ -45,29 +45,27 @@ public static class LicensingEndpoints
             string? licenseId = GetPropString(root, "licenseId", "LicenseId");
             string? machineId = GetPropString(root, "machineId", "MachineId");
             string? note = GetPropString(root, "note", "Note");
-            string requestedModule = GetRequestedModule(root);
+            string requestedModule = NormalizeModuleId(GetRequestedModule(root));
 
             if (string.IsNullOrWhiteSpace(licenseId))
                 return Results.BadRequest("License key identifier was not provided.");
 
-            if (!cryptoService.TryValidateKey(licenseId, out var signedData, out string cryptoError))
+            if (!cryptoService.TryValidateKey(licenseId, out var signedData, out string cryptoError) || signedData == null)
             {
                 await LogAction(db, licenseId, machineId, "ACTIVATE", "FAILED", $"Cryptographic failure: {cryptoError}", ip);
                 return Results.BadRequest($"Invalid license signature: {cryptoError}");
             }
 
-            if (!string.IsNullOrEmpty(signedData!.MachineId) &&
-                !string.Equals(signedData.MachineId, "ANY", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(signedData.MachineId, machineId, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(machineId, "local-server-node", StringComparison.OrdinalIgnoreCase))
+            if (!IsMachineAllowed(signedData.MachineId, machineId))
             {
                 await LogAction(db, licenseId, machineId, "ACTIVATE", "FAILED", "Key is bound to different hardware ID", ip);
                 return Results.BadRequest("This license key is cryptographically bound to a different machine ID.");
             }
 
-            var allowedModules = signedData.Modules.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            var allowedModules = signedData.Modules
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
             bool isAllowed = string.IsNullOrEmpty(requestedModule)
-                             || allowedModules.Contains("all", StringComparer.OrdinalIgnoreCase)
                              || allowedModules.Contains(requestedModule, StringComparer.OrdinalIgnoreCase);
 
             if (!isAllowed)
@@ -85,10 +83,10 @@ public static class LicensingEndpoints
                 license = new Mermer.Data.Postgres.Entities.LicenseEntity
                 {
                     Key = cleanKey,
-                    ApplicationId = "55ddc105-8f48-4f78-b214-aea448d2a370",
+                    ApplicationId = AppId,
                     ModuleId = signedData.Modules,
                     MachineId = machineId,
-                    Note = note ?? signedData.ClientId,
+                    Note = string.IsNullOrWhiteSpace(note) ? signedData.ClientId : note,
                     ValidFrom = now,
                     ValidTill = new DateTimeOffset(signedData.ValidTill, TimeSpan.Zero),
                     IsActive = true,
@@ -98,8 +96,29 @@ public static class LicensingEndpoints
             }
             else
             {
-                license.MachineId = machineId;
-                license.ValidFrom = now;
+                // Не перезатираем реальный HWID значением "local-server-node"
+                bool incomingIsRealHwid = !string.IsNullOrWhiteSpace(machineId) &&
+                                          !string.Equals(machineId, "local-server-node", StringComparison.OrdinalIgnoreCase);
+                bool existingIsEmptyOrServer = string.IsNullOrWhiteSpace(license.MachineId) ||
+                                               string.Equals(license.MachineId, "local-server-node", StringComparison.OrdinalIgnoreCase);
+
+                if (incomingIsRealHwid || existingIsEmptyOrServer)
+                {
+                    license.MachineId = machineId;
+                }
+
+                // Восстанавливаем запрошенный модуль (если ранее был точечно деактивирован)
+                if (!license.IsActive || string.IsNullOrWhiteSpace(requestedModule))
+                {
+                    license.ModuleId = signedData.Modules;
+                }
+                else
+                {
+                    var currentModules = ServerLicenseValidationService.GetEffectiveModules(license.ModuleId, signedData);
+                    currentModules.Add(requestedModule);
+                    license.ModuleId = string.Join(",", currentModules);
+                }
+
                 license.ValidTill = new DateTimeOffset(signedData.ValidTill, TimeSpan.Zero);
                 license.IsActive = true;
                 if (!string.IsNullOrWhiteSpace(note))
@@ -113,28 +132,25 @@ public static class LicensingEndpoints
 
             await LogAction(db, licenseId, machineId, "ACTIVATE", "SUCCESS", $"Activated signed module '{requestedModule}'", ip);
 
-            string[] activeModules = allowedModules.Contains("all", StringComparer.OrdinalIgnoreCase)
-                ? new[] { ClientModuleId, ServerModuleId, SyncModuleId }
-                : new[] { requestedModule };
+            var activeModules = ServerLicenseValidationService.GetEffectiveModules(license.ModuleId, signedData).ToArray();
 
-            var result = new
+            return Results.Ok(new
             {
                 MachineId = machineId ?? string.Empty,
-                ApplicationId = "55ddc105-8f48-4f78-b214-aea448d2a370",
+                ApplicationId = AppId,
                 ApplicationModuleIds = activeModules,
                 DateValidFrom = license.ValidFrom.UtcDateTime,
                 DateValidTill = (DateTime?)signedData.ValidTill,
                 Signature = "verified"
-            };
-
-            return Results.Ok(result);
+            });
         });
 
-        // 2. РЕАКТИВАЦИЯ
+        // 2. РЕАКТИВАЦИЯ (проверка подписи и обновление кэша)
         group.MapPost("/reactivate", async (
             HttpContext context,
             MermerDbContext db,
-            IServerLicenseValidationService licenseValidator) =>
+            IServerLicenseValidationService licenseValidator,
+            ILicenseCryptoService cryptoService) =>
         {
             var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
             using var reader = new StreamReader(context.Request.Body);
@@ -147,54 +163,68 @@ public static class LicensingEndpoints
             var root = doc.RootElement;
 
             string? machineId = GetPropString(root, "machineId", "MachineId");
-            string requestedModule = GetRequestedModule(root);
+            string requestedModule = NormalizeModuleId(GetRequestedModule(root));
 
             if (string.IsNullOrWhiteSpace(machineId))
                 return Results.BadRequest("Machine identifier parameter is required.");
 
-            var licenses = await db.Licenses
-                .Where(l => (l.MachineId == machineId || l.MachineId == "local-server-node") && l.IsActive)
+            var activeRows = await db.Licenses
+                .Where(l => l.IsActive)
+                .OrderByDescending(l => l.ValidTill)
                 .ToListAsync();
 
-            var license = licenses.FirstOrDefault(l =>
-            {
-                var mods = (l.ModuleId ?? string.Empty).Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                return mods.Contains("all", StringComparer.OrdinalIgnoreCase) || mods.Contains(requestedModule, StringComparer.OrdinalIgnoreCase);
-            });
+            Mermer.Data.Postgres.Entities.LicenseEntity? matchedLicense = null;
+            SignedLicenseData? matchedSigned = null;
 
-            if (license == null)
+            foreach (var row in activeRows)
             {
-                await LogAction(db, null, machineId, "REACTIVATE", "FAILED", "Active license not found for device.", ip);
-                return Results.BadRequest("Active license for this device was not found. Please perform initial activation.");
+                if (!cryptoService.TryValidateKey(row.Key, out var signed, out _) || signed == null)
+                    continue;
+
+                if (string.Equals(requestedModule, ClientModuleId, StringComparison.OrdinalIgnoreCase) &&
+                    !IsMachineAllowed(signed.MachineId, machineId))
+                    continue;
+
+                var eff = ServerLicenseValidationService.GetEffectiveModules(row.ModuleId, signed);
+                if (string.IsNullOrEmpty(requestedModule) || eff.Contains(requestedModule))
+                {
+                    matchedLicense = row;
+                    matchedSigned = signed;
+                    break;
+                }
             }
 
-            if (license.ValidTill.HasValue && license.ValidTill.Value < DateTimeOffset.UtcNow)
+            if (matchedLicense == null || matchedSigned == null)
             {
-                await LogAction(db, license.Key, machineId, "REACTIVATE", "FAILED", "License validity period has expired.", ip);
-                return Results.BadRequest("The license validity period has expired.");
+                await LogAction(db, null, machineId, "REACTIVATE", "FAILED", "Valid active license not found for device/module.", ip);
+                return Results.BadRequest("Active license for this device was not found or has expired. Please perform initial activation.");
             }
 
-            await LogAction(db, license.Key, machineId, "REACTIVATE", "SUCCESS", "License successfully refreshed.", ip);
+            matchedLicense.ValidTill = new DateTimeOffset(matchedSigned.ValidTill, TimeSpan.Zero);
+            await db.SaveChangesAsync();
+
+            await LogAction(db, matchedLicense.Key, machineId, "REACTIVATE", "SUCCESS", "License signature verified and refreshed.", ip);
             licenseValidator.InvalidateCache();
 
-            var result = new
+            return Results.Ok(new
             {
                 MachineId = machineId,
-                ApplicationId = license.ApplicationId,
-                ApplicationModuleIds = new[] { requestedModule },
-                DateValidFrom = license.ValidFrom.UtcDateTime,
-                DateValidTill = license.ValidTill?.UtcDateTime,
+                ApplicationId = matchedLicense.ApplicationId,
+                ApplicationModuleIds = string.IsNullOrEmpty(requestedModule)
+                    ? ServerLicenseValidationService.GetEffectiveModules(matchedLicense.ModuleId, matchedSigned).ToArray()
+                    : new[] { requestedModule },
+                DateValidFrom = matchedLicense.ValidFrom.UtcDateTime,
+                DateValidTill = (DateTime?)matchedSigned.ValidTill,
                 Signature = "verified"
-            };
-
-            return Results.Ok(result);
+            });
         });
 
-        // 3. ТОЧЕЧНАЯ ДЕАКТИВАЦИЯ
+        // 3. ТОЧЕЧНАЯ ДЕАКТИВАЦИЯ (Client / Server / Sync)
         group.MapPost("/deactivate", async (
             HttpContext context,
             MermerDbContext db,
-            IServerLicenseValidationService licenseValidator) =>
+            IServerLicenseValidationService licenseValidator,
+            ILicenseCryptoService cryptoService) =>
         {
             var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
             using var reader = new StreamReader(context.Request.Body);
@@ -206,83 +236,80 @@ public static class LicensingEndpoints
             using var doc = JsonDocument.Parse(rawBody);
             var root = doc.RootElement;
             string? machineId = GetPropString(root, "machineId", "MachineId");
-            string requestedModule = GetRequestedModule(root);
+            string requestedModule = NormalizeModuleId(GetRequestedModule(root));
 
-            // Нормализация GUID модулей
-            if (string.Equals(requestedModule, "Sync", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(requestedModule, "VdsSync", StringComparison.OrdinalIgnoreCase))
-                requestedModule = SyncModuleId;
-            else if (string.Equals(requestedModule, "Server", StringComparison.OrdinalIgnoreCase))
-                requestedModule = ServerModuleId;
-            else if (string.Equals(requestedModule, "Client", StringComparison.OrdinalIgnoreCase))
-                requestedModule = ClientModuleId;
-
-            if (string.IsNullOrEmpty(machineId))
+            if (string.IsNullOrWhiteSpace(machineId) && string.IsNullOrWhiteSpace(requestedModule))
                 return Results.Ok();
 
-            var licenses = await db.Licenses
-                .Where(l => l.MachineId == machineId || l.MachineId == "local-server-node")
+            var activeLicenses = await db.Licenses
+                .Where(l => l.IsActive)
                 .ToListAsync();
 
-            foreach (var lic in licenses)
+            foreach (var lic in activeLicenses)
             {
                 if (string.IsNullOrWhiteSpace(lic.ModuleId))
                     continue;
 
-                // Точечная деактивация Sync: Server не затрагивается
-                if (string.Equals(requestedModule, SyncModuleId, StringComparison.OrdinalIgnoreCase))
+                // Если moduleId не передан (совместимость со старой DLL) — отключаем только совпавшие по machineId
+                if (string.IsNullOrWhiteSpace(requestedModule))
                 {
-                    if (lic.ModuleId.Equals("all", StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(lic.MachineId, machineId, StringComparison.OrdinalIgnoreCase))
                     {
-                        lic.ModuleId = $"{ClientModuleId},{ServerModuleId}";
+                        lic.IsActive = false;
+                        lic.MachineId = null;
+                        await LogAction(db, lic.Key, machineId, "DEACTIVATE", "SUCCESS", "License deactivated by machineId", ip);
                     }
-                    else
-                    {
-                        var modules = lic.ModuleId
-                            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                            .ToList();
-
-                        modules.RemoveAll(m => string.Equals(m, SyncModuleId, StringComparison.OrdinalIgnoreCase));
-
-                        if (modules.Count > 0)
-                        {
-                            lic.ModuleId = string.Join(",", modules);
-                        }
-                        else
-                        {
-                            lic.MachineId = null;
-                            lic.IsActive = false;
-                        }
-                    }
-                    await LogAction(db, lic.Key, machineId, "DEACTIVATE", "SUCCESS", $"Sync module detached. Remaining: {lic.ModuleId}", ip);
+                    continue;
                 }
-                // Точечная деактивация Server
-                else if (string.Equals(requestedModule, ServerModuleId, StringComparison.OrdinalIgnoreCase))
+
+                // Для Client фильтруем по machineId (или разрешаем для ANY-ключа)
+                if (string.Equals(requestedModule, ClientModuleId, StringComparison.OrdinalIgnoreCase))
                 {
-                    if (lic.ModuleId.Equals("all", StringComparison.OrdinalIgnoreCase))
-                    {
-                        lic.ModuleId = $"{ClientModuleId},{SyncModuleId}";
-                    }
-                    else
-                    {
-                        var modules = lic.ModuleId
-                            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                            .ToList();
+                    bool machineMatches = string.Equals(lic.MachineId, machineId, StringComparison.OrdinalIgnoreCase)
+                                          || string.IsNullOrWhiteSpace(lic.MachineId)
+                                          || string.Equals(lic.MachineId, "local-server-node", StringComparison.OrdinalIgnoreCase);
 
-                        modules.RemoveAll(m => string.Equals(m, ServerModuleId, StringComparison.OrdinalIgnoreCase));
-
-                        if (modules.Count > 0)
-                        {
-                            lic.ModuleId = string.Join(",", modules);
-                        }
-                        else
-                        {
-                            lic.MachineId = null;
-                            lic.IsActive = false;
-                        }
+                    if (!machineMatches &&
+                        cryptoService.TryValidateKey(lic.Key, out var signed, out _) &&
+                        signed != null)
+                    {
+                        machineMatches = IsMachineAllowed(signed.MachineId, machineId);
                     }
-                    await LogAction(db, lic.Key, machineId, "DEACTIVATE", "SUCCESS", $"Server module detached. Remaining: {lic.ModuleId}", ip);
+
+                    if (!machineMatches)
+                        continue;
                 }
+
+                // Раскрываем "all" в явный список, если нужно вырезать один модуль
+                List<string> modules;
+                if (lic.ModuleId.Equals("all", StringComparison.OrdinalIgnoreCase))
+                {
+                    modules = new List<string> { ClientModuleId, ServerModuleId, SyncModuleId, LicenseCryptoService.MobileModuleId };
+                }
+                else
+                {
+                    modules = lic.ModuleId
+                        .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                        .Select(NormalizeModuleId)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                }
+
+                int removed = modules.RemoveAll(m => string.Equals(m, requestedModule, StringComparison.OrdinalIgnoreCase));
+                if (removed == 0)
+                    continue;
+
+                if (modules.Count > 0)
+                {
+                    lic.ModuleId = string.Join(",", modules);
+                }
+                else
+                {
+                    lic.IsActive = false;
+                    lic.MachineId = null;
+                }
+
+                await LogAction(db, lic.Key, machineId, "DEACTIVATE", "SUCCESS", $"Module '{requestedModule}' detached. Remaining: {(lic.IsActive ? lic.ModuleId : "NONE")}", ip);
             }
 
             await db.SaveChangesAsync();
@@ -291,34 +318,71 @@ public static class LicensingEndpoints
             return Results.Ok();
         });
 
-        // 4. СТАТУС ЛИЦЕНЗИЙ
+        // 4. СТАТУС ЛИЦЕНЗИЙ (единый источник правды с ECDSA-проверкой и датами для UI)
         group.MapGet("/status", async (
+            string? machineId,
             MermerDbContext db,
-            IServerLicenseValidationService licenseValidator,
+            ILicenseCryptoService cryptoService,
             IOptionsMonitor<SyncOptions> syncOptionsMonitor) =>
         {
             var now = DateTimeOffset.UtcNow;
             bool isCloudSyncEnabled = syncOptionsMonitor.CurrentValue.Enabled;
 
-            var activeLicenses = await db.Licenses
+            var activeRows = await db.Licenses
                 .AsNoTracking()
-                .Where(l => l.IsActive && (!l.ValidTill.HasValue || l.ValidTill.Value > now))
+                .Where(l => l.IsActive && (!l.ValidTill.HasValue || l.ValidTill.Value >= now))
                 .ToListAsync();
 
-            bool HasModule(string targetModuleId) => activeLicenses.Any(l =>
+            var clientDates = new List<object>();
+            var serverDates = new List<object>();
+            var syncDates = new List<object>();
+            var verifiedModuleStrings = new List<string>();
+            DateTime? maxValidTill = null;
+            string? lastMachineId = null;
+
+            foreach (var row in activeRows)
             {
-                if (string.IsNullOrWhiteSpace(l.ModuleId)) return false;
-                var parts = l.ModuleId.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-                return parts.Contains("all", StringComparer.OrdinalIgnoreCase) ||
-                       parts.Contains(targetModuleId, StringComparer.OrdinalIgnoreCase);
-            });
+                if (!cryptoService.TryValidateKey(row.Key, out var signed, out _) || signed == null)
+                    continue;
 
-            bool isServerLicensed = HasModule(ServerModuleId);
-            bool isSyncLicensed = HasModule(SyncModuleId);
-            bool isClientLicensed = HasModule(ClientModuleId);
+                var eff = ServerLicenseValidationService.GetEffectiveModules(row.ModuleId, signed);
+                if (eff.Count == 0)
+                    continue;
 
-            bool isServerActive = isServerLicensed && await licenseValidator.IsServerLicenseValidAsync();
-            bool isSyncActive = isSyncLicensed;
+                verifiedModuleStrings.Add(string.Join(",", eff));
+
+                var dateEntry = new
+                {
+                    dateValidFrom = row.ValidFrom.UtcDateTime,
+                    dateValidTill = (DateTime?)signed.ValidTill
+                };
+
+                if (eff.Contains(ClientModuleId) &&
+                    (string.IsNullOrWhiteSpace(machineId) || IsMachineAllowed(signed.MachineId, machineId)))
+                {
+                    clientDates.Add(dateEntry);
+                }
+
+                if (eff.Contains(ServerModuleId))
+                {
+                    serverDates.Add(dateEntry);
+                }
+
+                if (eff.Contains(SyncModuleId))
+                {
+                    syncDates.Add(dateEntry);
+                }
+
+                if (!maxValidTill.HasValue || signed.ValidTill > maxValidTill.Value)
+                {
+                    maxValidTill = signed.ValidTill;
+                    lastMachineId = row.MachineId;
+                }
+            }
+
+            bool isClientActive = clientDates.Count > 0;
+            bool isServerActive = serverDates.Count > 0;
+            bool isSyncActive = syncDates.Count > 0;
 
             bool overallActive = isCloudSyncEnabled
                 ? (isServerActive && isSyncActive)
@@ -332,28 +396,54 @@ public static class LicensingEndpoints
                     ? "Server License is missing or expired."
                     : "Cloud Synchronization License is missing or expired. Please activate it or disable Cloud Sync in settings.");
 
-            var latestLicense = activeLicenses
-                .OrderByDescending(l => l.ValidTill ?? DateTimeOffset.MaxValue)
-                .FirstOrDefault();
-
             return Results.Ok(new
             {
-                isServerLicensed = isServerLicensed,
+                isServerLicensed = isServerActive,
                 isServerActive = isServerActive,
-                isSyncLicensed = isSyncLicensed,
+                isSyncLicensed = isSyncActive,
                 isSyncActive = isSyncActive,
-                isClientLicensed = isClientLicensed,
+                isClientLicensed = isClientActive,
+                isClientActive = isClientActive,
                 isCloudSyncEnabled = isCloudSyncEnabled,
                 hasActiveLicense = overallActive,
                 isActive = overallActive,
-                modules = activeLicenses.Select(l => l.ModuleId).Distinct().ToList(),
-                validTill = latestLicense?.ValidTill?.UtcDateTime,
-                machineId = latestLicense?.MachineId,
+                clientActiveDates = clientDates,
+                serverActiveDates = serverDates,
+                syncActiveDates = syncDates,
+                modules = verifiedModuleStrings.Distinct().ToList(),
+                validTill = maxValidTill,
+                machineId = lastMachineId,
                 message = message
             });
         });
 
         return app;
+    }
+
+    private static bool IsMachineAllowed(string? signedMachineId, string? requestMachineId)
+    {
+        if (string.IsNullOrWhiteSpace(signedMachineId) ||
+            string.Equals(signedMachineId, "ANY", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        if (string.Equals(requestMachineId, "local-server-node", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        return string.Equals(signedMachineId.Trim(), requestMachineId?.Trim(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string NormalizeModuleId(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
+
+        return raw.Trim().ToLowerInvariant() switch
+        {
+            "sync" or "vdssync" => SyncModuleId,
+            "server" => ServerModuleId,
+            "client" => ClientModuleId,
+            "mobile" => LicenseCryptoService.MobileModuleId,
+            _ => raw.Trim()
+        };
     }
 
     private static async Task LogAction(MermerDbContext db, string? key, string? machineId, string action, string status, string details, string ip)
@@ -375,7 +465,8 @@ public static class LicensingEndpoints
 
     private static string GetRequestedModule(JsonElement root)
     {
-        string[] candidateProps = {
+        string[] candidateProps =
+        {
             "applicationModuleIds", "ApplicationModuleIds",
             "applicationModuleId", "ApplicationModuleId",
             "moduleId", "ModuleId",
@@ -387,13 +478,10 @@ public static class LicensingEndpoints
             if (TryGetProp(root, prop, out var modProp))
             {
                 if (modProp.ValueKind == JsonValueKind.Array && modProp.GetArrayLength() > 0)
-                {
                     return modProp.EnumerateArray().First().GetString() ?? string.Empty;
-                }
+
                 if (modProp.ValueKind == JsonValueKind.String)
-                {
                     return modProp.GetString() ?? string.Empty;
-                }
             }
         }
         return string.Empty;

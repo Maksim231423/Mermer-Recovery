@@ -1,12 +1,11 @@
-﻿using System.Text.Json;
+﻿using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using Microsoft.AspNetCore.Http;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
-using Mermer.Api.DTOs;
 using Mermer.Api.Services;
 using Mermer.Data.Postgres;
-using Microsoft.EntityFrameworkCore;
-using System.Linq;
 
 namespace Mermer.Api.Middleware;
 
@@ -22,42 +21,49 @@ public class ServerLicenseMiddleware
     public async Task InvokeAsync(
         HttpContext context,
         IServerLicenseValidationService licenseService,
+        ILicenseCryptoService cryptoService,
         IOptionsMonitor<SyncOptions> syncOptionsMonitor,
-        MermerDbContext dbContext) // <-- ВНЕДРЯЕМ DbContext
+        MermerDbContext dbContext)
     {
         var path = context.Request.Path.Value?.ToLowerInvariant() ?? string.Empty;
+        var syncOptions = syncOptionsMonitor.CurrentValue;
 
-        // Привязываем тенант из активной лицензии к DbContext
-        if (string.IsNullOrWhiteSpace(MermerDbContext.CurrentClientId) || MermerDbContext.CurrentClientId == "default")
+        // Автопривязка глобального CurrentClientId допустима ТОЛЬКО в Edge-режиме (локальная касса).
+        if (syncOptions.IsEdge &&
+            (string.IsNullOrWhiteSpace(MermerDbContext.CurrentClientId) || MermerDbContext.CurrentClientId == "default"))
         {
-            var activeKey = await dbContext.Licenses
+            var activeKeys = await dbContext.Licenses
                 .AsNoTracking()
                 .Where(l => l.IsActive)
                 .OrderByDescending(l => l.CreatedAt)
                 .Select(l => l.Key)
-                .FirstOrDefaultAsync();
+                .ToListAsync();
 
-            if (!string.IsNullOrWhiteSpace(activeKey))
+            foreach (var key in activeKeys)
             {
-                var client = MermerDbContext.ExtractClientNameFromToken(activeKey);
-                if (!string.IsNullOrWhiteSpace(client) && client != "default")
+                if (cryptoService.TryValidateKey(key, out var signed, out _) &&
+                    !string.IsNullOrWhiteSpace(signed?.ClientId) &&
+                    !signed.ClientId.Equals("default", System.StringComparison.OrdinalIgnoreCase))
                 {
-                    MermerDbContext.CurrentClientId = client;
+                    MermerDbContext.CurrentClientId = signed.ClientId.Trim();
+                    break;
                 }
             }
         }
 
-        // Allow licensing endpoints, Swagger, health checks, and static files
+        // Разрешаем без лицензии: активацию, проверку связи, Swagger и статику
         if (path.StartsWith("/api/licensing") ||
-            path.StartsWith("/swagger") ||
+            path.StartsWith("/api/health") ||
             path.StartsWith("/health") ||
-            path.StartsWith("/favicon.ico"))
+            path.StartsWith("/swagger") ||
+            path.StartsWith("/favicon.ico") ||
+            path == "/")
         {
             await _next(context);
             return;
         }
 
-        // 1. Verify Server License
+        // 1. Проверка серверной лицензии (обязательна всегда)
         bool isServerValid = await licenseService.IsServerLicenseValidAsync();
         if (!isServerValid)
         {
@@ -67,9 +73,9 @@ public class ServerLicenseMiddleware
             return;
         }
 
-        // 2. If Cloud Sync (VDS) is enabled, verify the Sync module license
-        bool isCloudSyncEnabled = syncOptionsMonitor.CurrentValue.Enabled;
-        if (isCloudSyncEnabled)
+        // 2. В Edge-режиме при включённом Sync проверяем модуль Sync,
+        // но пропускаем /api/sync/config, чтобы можно было отключить VDS в настройках
+        if (syncOptions.IsEdge && syncOptions.Enabled && !path.StartsWith("/api/sync/config"))
         {
             bool isSyncValid = await licenseService.IsModuleActiveAsync("Sync");
             if (!isSyncValid)

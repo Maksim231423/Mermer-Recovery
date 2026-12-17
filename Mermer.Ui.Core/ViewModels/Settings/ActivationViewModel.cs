@@ -4,8 +4,10 @@ using Mermer.Common.Settings;
 using Mermer.Mvvm.Services;
 using Mermer.Mvvm.ViewModels;
 using Mermer.Services;
+using Mermer.Ui.Core.Services;
 using MvvmCross.Core.Navigation;
 using MvvmCross.Core.ViewModels;
+using MvvmCross.Platform;
 using MvvmCross.Plugins.Messenger;
 using System;
 using System.Threading.Tasks;
@@ -60,66 +62,70 @@ public class ActivationViewModel : DialogViewModel
     {
         await base.OnLoad();
 
-        // 1. Считываем флаг Enable VDS из конфигуратора или системного реестра
+        IsBusy = true;
         try
         {
-            var connSettings = await _configurator.GetConfigAsync<ConnectionSettings>();
-            IsVdsEnabled = connSettings?.AllowReporting ?? false;
-
-            if (!IsVdsEnabled)
+            // 1. Считываем флаг Enable VDS из конфигуратора или системного реестра
+            try
             {
-                using var regKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\MermerCS\Binyat_Postgres\ConnectionSettings");
-                if (regKey != null)
+                var connSettings = await _configurator.GetConfigAsync<ConnectionSettings>();
+                IsVdsEnabled = connSettings?.AllowReporting ?? false;
+
+                if (!IsVdsEnabled)
                 {
-                    var val = regKey.GetValue("AllowReporting")?.ToString();
-                    if (bool.TryParse(val, out bool regBool)) IsVdsEnabled = regBool;
+                    using var regKey = Microsoft.Win32.Registry.CurrentUser.OpenSubKey(@"Software\MermerCS\Binyat_Postgres\ConnectionSettings");
+                    if (regKey != null)
+                    {
+                        var val = regKey.GetValue("AllowReporting")?.ToString();
+                        if (bool.TryParse(val, out bool regBool)) IsVdsEnabled = regBool;
+                    }
                 }
             }
-        }
-        catch
-        {
-            IsVdsEnabled = false;
-        }
+            catch
+            {
+                IsVdsEnabled = false;
+            }
 
-        // 2. Получаем идентификатор оборудования
-        try
-        {
-            MachineId = GetHardwareMachineId();
-            Note = $"{Environment.MachineName} - {Environment.UserName}";
-        }
-        catch
-        {
-            MachineId = Environment.MachineName;
-            Note = MachineId;
-        }
+            // 2. Получаем ТОТ ЖЕ MachineId, который используется при активации (IMachineIdProviderService)
+            try
+            {
+                if (Mvx.CanResolve<IMachineIdProviderService>())
+                {
+                    var provider = Mvx.Resolve<IMachineIdProviderService>();
+                    MachineId = await provider.GetUniqueIdAsync();
+                }
+                else
+                {
+                    MachineId = Environment.MachineName;
+                }
 
-        // 3. Загружаем статусы лицензий
-        var tasks = new System.Collections.Generic.List<Task>
+                Note = $"{Environment.MachineName} - {Environment.UserName}";
+            }
+            catch
+            {
+                MachineId = Environment.MachineName;
+                Note = MachineId;
+            }
+
+            // 3. Обновляем статусы лицензий напрямую из API
+            await RefreshAllStatusesCoreAsync();
+        }
+        finally
         {
-            OnUpdateClientStatusAsync(),
-            OnUpdateServerStatusAsync()
-        };
+            IsBusy = false;
+        }
+    }
+
+    private async Task RefreshAllStatusesCoreAsync()
+    {
+        _activationService.ResetCache();
+
+        ClientActivationStatus = await _activationService.GetClientActiveDatesAsync();
+        ServerActivationStatus = await _activationService.GetServerActiveDatesAsync();
 
         if (IsVdsEnabled)
         {
-            tasks.Add(OnUpdateSyncStatusAsync());
-        }
-
-        await Task.WhenAll(tasks);
-    }
-
-    private static string GetHardwareMachineId()
-    {
-        try
-        {
-            var raw = string.Format("{0}_{1}", Environment.MachineName, Environment.ProcessorCount);
-            using var sha = System.Security.Cryptography.SHA256.Create();
-            var hash = sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(raw));
-            return BitConverter.ToString(hash).Replace("-", string.Empty).Substring(0, 24);
-        }
-        catch
-        {
-            return Environment.MachineName;
+            SyncActivationStatus = await _activationService.GetSynchronizerActiveDatesAsync();
         }
     }
 
@@ -153,7 +159,7 @@ public class ActivationViewModel : DialogViewModel
         IsBusy = true;
         try
         {
-            ClientActivationStatus = await _activationService.GetClientActiveDatesAsync();
+            await RefreshAllStatusesCoreAsync();
         }
         catch (Exception ex)
         {
@@ -174,6 +180,7 @@ public class ActivationViewModel : DialogViewModel
         try
         {
             await _activationService.ActivateClientAsync(ClientLicenseId, Note);
+            await RefreshAllStatusesCoreAsync();
             UserInteractionService.ShowMessage("Success", "Client license activated successfully.");
         }
         catch (Exception ex)
@@ -183,7 +190,6 @@ public class ActivationViewModel : DialogViewModel
         finally
         {
             IsBusy = false;
-            UpdateClientStatusCommand.Execute(null);
         }
     }
 
@@ -196,6 +202,7 @@ public class ActivationViewModel : DialogViewModel
         try
         {
             await _activationService.ReactivateClientAsync();
+            await RefreshAllStatusesCoreAsync();
             UserInteractionService.ShowMessage("Success", "Client license renewed successfully.");
         }
         catch (Exception ex)
@@ -205,7 +212,6 @@ public class ActivationViewModel : DialogViewModel
         finally
         {
             IsBusy = false;
-            UpdateClientStatusCommand.Execute(null);
         }
     }
 
@@ -218,6 +224,7 @@ public class ActivationViewModel : DialogViewModel
         try
         {
             await _activationService.DeactivateClientAsync();
+            await RefreshAllStatusesCoreAsync();
             UserInteractionService.ShowMessage("Success", "Client license deactivated.");
         }
         catch (Exception ex)
@@ -227,7 +234,6 @@ public class ActivationViewModel : DialogViewModel
         finally
         {
             IsBusy = false;
-            UpdateClientStatusCommand.Execute(null);
         }
     }
 
@@ -255,7 +261,7 @@ public class ActivationViewModel : DialogViewModel
         IsBusy = true;
         try
         {
-            ServerActivationStatus = await _activationService.GetServerActiveDatesAsync();
+            await RefreshAllStatusesCoreAsync();
         }
         catch (Exception ex)
         {
@@ -276,6 +282,7 @@ public class ActivationViewModel : DialogViewModel
         try
         {
             await _activationService.ActivateServerAsync(ServerLicenseId, Note);
+            await RefreshAllStatusesCoreAsync();
             UserInteractionService.ShowMessage("Success", "Server license activated successfully.");
         }
         catch (Exception ex)
@@ -285,7 +292,6 @@ public class ActivationViewModel : DialogViewModel
         finally
         {
             IsBusy = false;
-            UpdateServerStatusCommand.Execute(null);
         }
     }
 
@@ -298,6 +304,7 @@ public class ActivationViewModel : DialogViewModel
         try
         {
             await _activationService.ReactivateServerAsync();
+            await RefreshAllStatusesCoreAsync();
             UserInteractionService.ShowMessage("Success", "Server license renewed successfully.");
         }
         catch (Exception ex)
@@ -307,7 +314,6 @@ public class ActivationViewModel : DialogViewModel
         finally
         {
             IsBusy = false;
-            UpdateServerStatusCommand.Execute(null);
         }
     }
 
@@ -320,6 +326,7 @@ public class ActivationViewModel : DialogViewModel
         try
         {
             await _activationService.DeactivateServerAsync();
+            await RefreshAllStatusesCoreAsync();
             UserInteractionService.ShowMessage("Success", "Server license deactivated.");
         }
         catch (Exception ex)
@@ -329,7 +336,6 @@ public class ActivationViewModel : DialogViewModel
         finally
         {
             IsBusy = false;
-            UpdateServerStatusCommand.Execute(null);
         }
     }
 
@@ -359,7 +365,7 @@ public class ActivationViewModel : DialogViewModel
         IsBusy = true;
         try
         {
-            SyncActivationStatus = await _activationService.GetSynchronizerActiveDatesAsync();
+            await RefreshAllStatusesCoreAsync();
         }
         catch (Exception ex)
         {
@@ -382,6 +388,7 @@ public class ActivationViewModel : DialogViewModel
         try
         {
             await _activationService.ActivateSynchronizerAsync(SyncLicenseId, Note);
+            await RefreshAllStatusesCoreAsync();
             UserInteractionService.ShowMessage("Success", "Synchronization license activated successfully.");
         }
         catch (Exception ex)
@@ -391,7 +398,6 @@ public class ActivationViewModel : DialogViewModel
         finally
         {
             IsBusy = false;
-            UpdateSyncStatusCommand.Execute(null);
         }
     }
 
@@ -406,6 +412,7 @@ public class ActivationViewModel : DialogViewModel
         try
         {
             await _activationService.ReactivateSynchronizerAsync();
+            await RefreshAllStatusesCoreAsync();
             UserInteractionService.ShowMessage("Success", "Synchronization license renewed successfully.");
         }
         catch (Exception ex)
@@ -415,7 +422,6 @@ public class ActivationViewModel : DialogViewModel
         finally
         {
             IsBusy = false;
-            UpdateSyncStatusCommand.Execute(null);
         }
     }
 
@@ -430,6 +436,7 @@ public class ActivationViewModel : DialogViewModel
         try
         {
             await _activationService.DeactivateSynchronizerAsync();
+            await RefreshAllStatusesCoreAsync();
             UserInteractionService.ShowMessage("Success", "Synchronization license deactivated.");
         }
         catch (Exception ex)
@@ -439,7 +446,6 @@ public class ActivationViewModel : DialogViewModel
         finally
         {
             IsBusy = false;
-            UpdateSyncStatusCommand.Execute(null);
         }
     }
 

@@ -61,8 +61,9 @@ public class SyncBackgroundWorker : BackgroundService
 
             using (var scope = _serviceProvider.CreateScope())
             {
-                var db = scope.ServiceProvider.GetRequiredService<MermerDbContext>();
-                var (serverOk, syncOk) = await CheckLicensesDirectlyAsync(db, stoppingToken);
+                var licenseValidator = scope.ServiceProvider.GetRequiredService<IServerLicenseValidationService>();
+                bool serverOk = await licenseValidator.IsServerLicenseValidAsync();
+                bool syncOk = await licenseValidator.IsModuleActiveAsync("Sync");
 
                 if (!serverOk || !syncOk)
                 {
@@ -101,26 +102,6 @@ public class SyncBackgroundWorker : BackgroundService
                 break;
             }
         }
-    }
-
-    private static async Task<(bool serverOk, bool syncOk)> CheckLicensesDirectlyAsync(MermerDbContext db, CancellationToken cancellationToken)
-    {
-        var now = DateTimeOffset.UtcNow;
-
-        var activeLicenses = await db.Licenses
-            .AsNoTracking()
-            .Where(l => l.IsActive && (!l.ValidTill.HasValue || l.ValidTill.Value > now))
-            .ToListAsync(cancellationToken);
-
-        bool HasModule(string targetId) => activeLicenses.Any(l =>
-        {
-            if (string.IsNullOrWhiteSpace(l.ModuleId)) return false;
-            var parts = l.ModuleId.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            return parts.Contains("all", StringComparer.OrdinalIgnoreCase) ||
-                   parts.Contains(targetId, StringComparer.OrdinalIgnoreCase);
-        });
-
-        return (HasModule(ServerModuleId), HasModule(SyncModuleId));
     }
 
     public static string? ExtractClientIdFromLicenseKey(string? key)
